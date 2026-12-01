@@ -1,0 +1,26 @@
+import Testing
+@testable import HopTraceEngine
+
+@Suite struct SHA256Tests {
+    @Test func standardVectors() {
+        #expect(PortableSHA256.hash([UInt8]()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        #expect(PortableSHA256.hash(Array("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+        #expect(long.utf8.count == 56)
+        #expect(PortableSHA256.hash(Array(long.utf8)) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+    }
+
+    @Test func millionAs() {
+        var h = PortableSHA256()
+        let chunk = [UInt8](repeating: 0x61, count: 1000)
+        for _ in 0..<1000 { h.update(chunk) }
+        #expect(PortableSHA256.hex(h.finalize()) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
+    }
+
+    @Test func chunkedInputGivesSameDigest() {
+        let data = (0..<300).map { UInt8($0 & 0xff) }
+        var h = PortableSHA256()
+        h.update(data[0..<63]); h.update(data[63..<64]); h.update(data[64...])
+        #expect(PortableSHA256.hex(h.finalize()) == PortableSHA256.hash(data))
+    }
+}

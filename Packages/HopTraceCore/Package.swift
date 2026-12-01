@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "HopTraceCore", targets: ["HopTraceCore"]),
         .library(name: "HopTraceEngine", targets: ["HopTraceEngine"]),
+        .executable(name: "hoptrace-agent", targets: ["hoptrace-agent"]),
     ],
     targets: [
         // Probe engine. Portable (macOS and Linux) and free of full Foundation on Linux,
@@ -14,6 +15,8 @@ let package = Package(
         .target(name: "HopTraceEngine"),
         // App-side code: storage, statistics, alerts, export. Re-exports HopTraceEngine.
         .target(name: "HopTraceCore", dependencies: ["HopTraceEngine"]),
+        // Remote trace agent. Depends only on the engine, so Linux builds stay free of ICU.
+        .executableTarget(name: "hoptrace-agent", dependencies: ["HopTraceEngine"]),
         .executableTarget(name: "hoptrace-cli", dependencies: ["HopTraceCore"]),
         .testTarget(name: "HopTraceCoreTests", dependencies: ["HopTraceCore", "HopTraceEngine"]),
     ]
