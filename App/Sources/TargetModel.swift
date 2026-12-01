@@ -66,7 +66,7 @@ final class TargetModel: Identifiable {
         maxRouteID = max(maxRouteID, maxRoute)
         routeChanges = history.routeChanges
         if let last = rounds.last {
-            lastLost = last.destination.status != .answered
+            lastLost = last.destination.status == .lost
             lastRTT = last.destination.rtt.map(Double.init)
             sparkline = rounds.suffix(60).map { $0.destination.rtt.map(Double.init) }
         }
@@ -148,7 +148,7 @@ final class TargetModel: Identifiable {
             history.append(r)
             store?.append(r, target: id)
             if routeChanges.count != history.routeChanges.count { routeChanges = history.routeChanges }
-            lastLost = r.destination.status != .answered
+            lastLost = r.destination.status == .lost
             lastRTT = r.destination.rtt.map(Double.init)
             sparkline.append(r.destination.rtt.map(Double.init))
             if sparkline.count > 60 { sparkline.removeFirst(sparkline.count - 60) }

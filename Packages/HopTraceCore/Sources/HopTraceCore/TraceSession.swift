@@ -169,7 +169,10 @@ public actor TraceSession {
         }
 
         let hops = destTTL.map { Array(results.prefix($0)) } ?? results
-        let destination = destTTL.map { results[$0 - 1] } ?? .lost
+        // No reply from the destination: it is lost, unless the probe that had to reach it
+        // (the highest TTL) was never sent. Then nothing was measured.
+        let lastNotSent = outcomes.last.map { if case .failed = $0 { true } else { false } } ?? false
+        let destination = destTTL.map { results[$0 - 1] } ?? (lastNotSent ? HopResult(status: .failed) : .lost)
 
         // Path length state.
         if let answered = hops.lastIndex(where: { $0.status == .answered }) { lastAnsweredTTL = answered + 1 }
