@@ -16,13 +16,14 @@ struct TargetDetailView: View {
                 Divider()
                 if let err = target.sendError { errorBar(err) }
                 if let f = detail.focus { focusBar(f) }
-                HopTableView(stats: detail.stats, selection: $detail.selectedRowID)
+                HopTableView(stats: detail.stats, selection: $detail.selectedRowID,
+                             timelineHops: target.config.timelineHops) { model.toggleTimelineHop(target.id, $0) }
                 insights
             }
-            .frame(minHeight: 260, idealHeight: 520)
+            .frame(minHeight: 260, idealHeight: 460)
             .layoutPriority(1)
-            TimelinePane(detail: detail, routeChanges: target.routeChanges, settings: model.settings)
-                .frame(minHeight: 180, idealHeight: 260)
+            TimelinePane(target: target, detail: detail, settings: model.settings)
+                .frame(minHeight: 200, idealHeight: 340)
         }
         .toolbar { toolbar }
         .navigationTitle(target.displayName)
@@ -34,6 +35,7 @@ struct TargetDetailView: View {
         .onChange(of: detail.selectedRowID) { refresh(force: true) }
         .onChange(of: detail.frozenAt) { refresh(force: true) }
         .onChange(of: model.settings) { refresh(force: true) }
+        .onChange(of: target.config.timelineHops) { refresh(force: true) }
     }
 
     private func refresh(force: Bool) {
@@ -132,20 +134,20 @@ struct TargetDetailView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup {
             Picker("Range", selection: Binding(get: { detail.range }, set: { detail.range = $0 })) {
-                ForEach(TimeRange.allCases.filter { $0.seconds <= model.settings.retentionHours * 3600 }) { r in
+                ForEach(TimeRange.allCases.filter { $0.seconds <= model.settings.historySeconds }) { r in
                     Text(r.label).tag(r)
                 }
             }
             .pickerStyle(.menu)
             .help("Time range of the timeline (and of the hop table when no focus is set)")
 
-            Button {
-                detail.frozenAt = detail.frozenAt == nil ? Date() : nil
-            } label: {
-                Label(detail.frozenAt == nil ? "Freeze View" : "Live View",
-                      systemImage: detail.frozenAt == nil ? "pause.rectangle" : "play.rectangle")
+            Picker("Protocol", selection: Binding(get: { target.config.proto }, set: { model.setProtocol(target.id, $0) })) {
+                Text("ICMP").tag(ProbeProtocol.icmp)
+                Text("UDP").tag(ProbeProtocol.udp)
             }
-            .help(detail.frozenAt == nil ? "Stop scrolling the view (probing continues)" : "Follow live data again")
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .help("Probe protocol of this target. Use UDP when the path or the destination filters ICMP. The data is kept when you change it.")
 
             Button {
                 showRoutes = true

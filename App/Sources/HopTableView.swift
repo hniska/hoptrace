@@ -1,10 +1,23 @@
+import AppKit
 import HopTraceCore
 import SwiftUI
 
 struct HopTableView: View {
     let stats: WindowStats
     @Binding var selection: String?
+    /// Hops that have a timeline graph.
+    let timelineHops: [String]
+    /// Adds or removes the timeline graph of a hop.
+    let onToggleTimeline: (IPAddr) -> Void
     @Environment(AppModel.self) private var model
+
+    private func row(_ id: String) -> HopRow? {
+        stats.sections.lazy.flatMap(\.rows).first { $0.id == id }
+    }
+
+    private func hasTimeline(_ row: HopRow) -> Bool {
+        row.isDestination || row.primary.map { timelineHops.contains($0.description) } ?? false
+    }
 
     /// Shared latency scale of the graph column.
     private var scaleMax: Double {
@@ -18,11 +31,8 @@ struct HopTableView: View {
         let multiRoute = stats.sections.count > 1
         Table(of: HopRow.self, selection: $selection) {
             Group {
-                TableColumn("Hop") { (row: HopRow) in
-                    Text("\(row.ttl)").monospacedDigit()
-                        .fontWeight(row.isDestination ? .semibold : .regular)
-                }
-                .width(min: 28, ideal: 34, max: 44)
+                TableColumn("Hop") { (row: HopRow) in hopBadge(row) }
+                .width(min: 44, ideal: 50, max: 60)
                 TableColumn("Address") { (row: HopRow) in addressView(row) }
                     .width(min: 100, ideal: 130)
                 TableColumn("Name") { (row: HopRow) in
@@ -72,6 +82,36 @@ struct HopTableView: View {
             }
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
+        .contextMenu(forSelectionType: String.self) { ids in
+            if let id = ids.first, let r = row(id), let ip = r.primary, !r.isDestination {
+                Button(hasTimeline(r) ? "Remove Timeline Graph" : "Show Timeline Graph") { onToggleTimeline(ip) }
+                Divider()
+                Button("Copy Address") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(ip.description, forType: .string)
+                }
+            }
+        } primaryAction: { ids in
+            if let id = ids.first, let r = row(id), let ip = r.primary, !r.isDestination { onToggleTimeline(ip) }
+        }
+    }
+
+    /// TTL in a circle that has the latency color, and a graph icon when the hop has a timeline graph.
+    private func hopBadge(_ row: HopRow) -> some View {
+        let color: Color = row.stats.received == 0 ? .secondary : model.settings.color(forLatency: row.stats.avg)
+        return HStack(spacing: 3) {
+            Text("\(row.ttl)")
+                .font(.callout.monospacedDigit().weight(.semibold))
+                .foregroundStyle(row.stats.received == 0 ? Color.primary : Color.black.opacity(0.8))
+                .frame(minWidth: 20, minHeight: 20)
+                .background(Circle().fill(row.stats.received == 0 ? Color.secondary.opacity(0.15) : color.opacity(0.85)))
+            if hasTimeline(row) {
+                Image(systemName: "chart.bar.xaxis")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("This hop has a timeline graph")
+            }
+        }
     }
 
     private func sectionTitle(_ s: RouteSection) -> String {
@@ -132,8 +172,8 @@ struct HopTableView: View {
     }
 }
 
-/// PingPlotter-style trace graph: loss bar on the left, min–max line and average dot
-/// on a latency scale that all rows share.
+/// PingPlotter-style trace graph: loss bar on the left; latency zones, min–max line,
+/// p95 tick and average dot on a latency scale that all rows share.
 struct TraceGraphCell: View {
     let row: HopRow
     let scale: Double
@@ -141,37 +181,46 @@ struct TraceGraphCell: View {
 
     var body: some View {
         Canvas { ctx, size in
-            let lossW = min(36, size.width * 0.18)
-            let gap: CGFloat = 6
+            let lossW = min(44, size.width * 0.2)
+            let gap: CGFloat = 8
             let midY = size.height / 2
+            let barH: CGFloat = 14
             // Loss area.
-            ctx.fill(Path(CGRect(x: 0, y: midY - 5, width: lossW, height: 10)), with: .color(.secondary.opacity(0.12)))
+            let lossRect = CGRect(x: 0, y: midY - barH / 2, width: lossW, height: barH)
+            ctx.fill(Path(roundedRect: lossRect, cornerRadius: 3), with: .color(.secondary.opacity(0.15)))
             if row.stats.lossPct > 0 {
-                let w = max(1.5, lossW * CGFloat(min(row.stats.lossPct, 100) / 100))
-                ctx.fill(Path(CGRect(x: 0, y: midY - 5, width: w, height: 10)), with: .color(.red))
+                let w = max(3, lossW * CGFloat(min(row.stats.lossPct, 100) / 100))
+                ctx.fill(Path(roundedRect: CGRect(x: 0, y: midY - barH / 2, width: w, height: barH), cornerRadius: 3), with: .color(.red))
             }
-            // Latency area.
+            // Latency zones.
             let x0 = lossW + gap
-            let width = size.width - x0 - 2
-            func x(_ v: Double) -> CGFloat { x0 + CGFloat(min(v, scale) / scale) * width }
-            ctx.stroke(Path { p in p.move(to: CGPoint(x: x0, y: midY)); p.addLine(to: CGPoint(x: x0 + width, y: midY)) },
-                       with: .color(.secondary.opacity(0.15)), lineWidth: 1)
-            guard let mn = row.stats.min, let mx = row.stats.max, let avg = row.stats.avg else { return }
-            let lo = row.stats.p50.map { _ in mn } ?? mn
-            ctx.stroke(Path { p in p.move(to: CGPoint(x: x(lo), y: midY)); p.addLine(to: CGPoint(x: x(mx), y: midY)) },
-                       with: .color(.secondary.opacity(0.7)), lineWidth: 2)
-            if let p95 = row.stats.p95 {
-                ctx.stroke(Path { p in p.move(to: CGPoint(x: x(p95), y: midY - 4)); p.addLine(to: CGPoint(x: x(p95), y: midY + 4)) },
-                           with: .color(.secondary), lineWidth: 1)
+            let width = size.width - x0 - 4
+            func x(_ v: Double) -> CGFloat { x0 + CGFloat(min(max(v, 0), scale) / scale) * width }
+            let zones: [(Double, Double, Color)] = [(0, settings.goodMs, .green), (settings.goodMs, settings.warnMs, .yellow), (settings.warnMs, scale, .red)]
+            for (lo, hi, color) in zones where lo < scale && hi > lo {
+                ctx.fill(Path(CGRect(x: x(lo), y: 0, width: x(min(hi, scale)) - x(lo), height: size.height)), with: .color(color.opacity(color == .red ? 0.07 : 0.13)))
             }
-            let r: CGFloat = 4
-            ctx.fill(Path(ellipseIn: CGRect(x: x(avg) - r, y: midY - r, width: 2 * r, height: 2 * r)),
-                     with: .color(settings.color(forLatency: avg)))
+            // Loss as a pink band over the latency area, like the loss bar.
+            if row.stats.lossPct > 0 {
+                let w = width * CGFloat(min(row.stats.lossPct, 100) / 100)
+                ctx.fill(Path(CGRect(x: x0, y: midY - barH / 2, width: w, height: barH)), with: .color(.red.opacity(0.18)))
+            }
+            guard let mn = row.stats.min, let mx = row.stats.max, let avg = row.stats.avg else { return }
+            ctx.stroke(Path { p in p.move(to: CGPoint(x: x(mn), y: midY)); p.addLine(to: CGPoint(x: x(mx), y: midY)) },
+                       with: .color(.primary.opacity(0.45)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+            if let p95 = row.stats.p95 {
+                ctx.stroke(Path { p in p.move(to: CGPoint(x: x(p95), y: midY - 6)); p.addLine(to: CGPoint(x: x(p95), y: midY + 6)) },
+                           with: .color(.primary.opacity(0.7)), lineWidth: 2)
+            }
+            let r: CGFloat = 5.5
+            let dot = CGRect(x: x(avg) - r, y: midY - r, width: 2 * r, height: 2 * r)
+            ctx.fill(Path(ellipseIn: dot), with: .color(settings.color(forLatency: avg)))
+            ctx.stroke(Path(ellipseIn: dot), with: .color(.primary.opacity(0.6)), lineWidth: 1.2)
             if mx > scale {
-                ctx.draw(Text("›").font(.caption2).foregroundStyle(.secondary), at: CGPoint(x: x0 + width - 2, y: midY - 6))
+                ctx.draw(Text("›").font(.caption.bold()).foregroundStyle(.secondary), at: CGPoint(x: x0 + width - 2, y: midY - 7))
             }
         }
-        .frame(height: 16)
+        .frame(height: 22)
         .help(String(format: "min %@ · avg %@ · p95 %@ · max %@ ms · loss %@ %%",
                      Fmt.ms(row.stats.min), Fmt.ms(row.stats.avg), Fmt.ms(row.stats.p95), Fmt.ms(row.stats.max), Fmt.pct(row.stats.lossPct)))
     }

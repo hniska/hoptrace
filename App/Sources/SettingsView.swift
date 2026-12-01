@@ -1,22 +1,35 @@
+import AppKit
+import HopTraceCore
 import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @State private var confirmDelete = false
+    @State private var dbSize: Int64 = 0
 
     var body: some View {
         @Bindable var model = model
         Form {
-            Section("Data") {
-                LabeledContent("Keep data for") {
-                    Stepper("\(Int(model.settings.retentionHours)) h", value: $model.settings.retentionHours, in: 1...48)
+            Section("Probing") {
+                Picker("Protocol", selection: $model.settings.defaultProto) {
+                    Text("ICMP (ping)").tag(ProbeProtocol.icmp)
+                    Text("UDP").tag(ProbeProtocol.udp)
                 }
-                Text("Data is kept in memory only. It is lost when you quit the app.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if model.settings.defaultProto == .udp {
+                    LabeledContent("UDP destination port") {
+                        TextField("", value: $model.settings.defaultUdpPort, format: .number.grouping(.never))
+                            .frame(width: 80)
+                    }
+                }
+                HStack {
+                    Text("New targets use this protocol. Each target can also use its own protocol (toolbar or target menu).")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Use for All Targets") { model.applyDefaultProtocolToAll() }
+                }
                 LabeledContent("Default interval") {
                     Stepper(String(format: "%.1f s", model.settings.defaultInterval), value: $model.settings.defaultInterval, in: 0.5...60, step: 0.5)
                 }
-            }
-            Section("Probing") {
                 LabeledContent("Timeout") {
                     Stepper(String(format: "%.1f s", model.settings.timeout), value: $model.settings.timeout, in: 0.5...10, step: 0.5)
                 }
@@ -35,6 +48,41 @@ struct SettingsView: View {
                 LabeledContent("Route change after") {
                     Stepper("\(model.settings.routeConfirmRounds) rounds", value: $model.settings.routeConfirmRounds, in: 1...20)
                 }
+            }
+            Section("Data") {
+                Toggle("Save measurements in a database", isOn: $model.settings.storeHistory)
+                if model.settings.storeHistory {
+                    LabeledContent("Keep saved data for") {
+                        Stepper("\(model.settings.storeDays) days", value: $model.settings.storeDays, in: 1...365)
+                    }
+                    LabeledContent("Database") {
+                        HStack {
+                            Text(ByteCountFormatter.string(fromByteCount: dbSize, countStyle: .file)).monospacedDigit()
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([AppModel.databaseURL])
+                            }
+                        }
+                    }
+                    if let err = model.storeError {
+                        Text(err).font(.caption).foregroundStyle(.red)
+                    }
+                }
+                LabeledContent("Keep in memory") {
+                    Stepper("\(Int(model.settings.retentionHours)) h", value: $model.settings.retentionHours, in: 1...48)
+                }
+                Text(model.settings.storeHistory
+                     ? "The app keeps the newest data in memory for fast graphs. Older data comes from the database. The database is a SQLite file."
+                     : "Data is kept in memory only. It is lost when you quit the app.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Delete All Measurements…", role: .destructive) { confirmDelete = true }
+                    .confirmationDialog("Delete all measurements of all targets?", isPresented: $confirmDelete) {
+                        Button("Delete", role: .destructive) {
+                            model.deleteAllData()
+                            dbSize = model.store?.fileSize() ?? 0
+                        }
+                    } message: {
+                        Text("This deletes the data in memory and in the database. You cannot undo this.")
+                    }
             }
             Section("Colors and warnings") {
                 LabeledContent("Latency green below") {
@@ -58,6 +106,12 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 640)
+        .frame(width: 560, height: 720)
+        .task {
+            while !Task.isCancelled {
+                dbSize = model.store?.fileSize() ?? 0
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// In-memory history of one target. Old rounds are dropped after `retention`.
-/// Nothing is written to disk.
+/// `HistoryStore` keeps the long-term data on disk.
 public struct RoundHistory: Sendable {
     public private(set) var rounds: [RoundRecord] = []
     public private(set) var routeChanges: [RouteChange] = []
@@ -32,6 +32,9 @@ public struct RoundHistory: Sendable {
         rounds.removeFirst(idx)
         routeChanges.removeAll { $0.time < cutoff }
     }
+
+    /// Time of the oldest round in memory.
+    public var oldest: Date? { rounds.first?.time }
 
     public mutating func removeAll() {
         rounds.removeAll()

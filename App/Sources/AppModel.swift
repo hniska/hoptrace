@@ -5,6 +5,7 @@ import SwiftUI
 
 /// Settings that the user can change in the Settings window. Stored in UserDefaults.
 struct AppSettings: Codable, Equatable {
+    /// Hours of data in memory. Older data stays in the database (when it is on).
     var retentionHours: Double = 12
     var timeout: Double = 3
     var pacingMs: Double = 60
@@ -19,6 +20,45 @@ struct AppSettings: Codable, Equatable {
     var latencyWarnP95Ms: Double = 100
     var jitterWarnMs: Double = 30
     var defaultInterval: Double = 2.5
+    /// Protocol and UDP port of new targets.
+    var defaultProto: ProbeProtocol = .icmp
+    var defaultUdpPort: UInt16 = 33434
+    /// Write all rounds to the SQLite database.
+    var storeHistory = true
+    /// Days of data in the database.
+    var storeDays: Int = 30
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case retentionHours, timeout, pacingMs, maxHops, sharedHopBudget, sharedHopBurst, routeConfirmRounds
+        case goodMs, warnMs, lossWarnPct, latencyWarnP95Ms, jitterWarnMs, defaultInterval
+        case defaultProto, defaultUdpPort, storeHistory, storeDays
+    }
+
+    /// Settings of older app versions decode too: missing keys keep the default value.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func v<T: Decodable>(_ key: CodingKeys, _ current: inout T) {
+            if let x = try? c.decodeIfPresent(T.self, forKey: key) { current = x }
+        }
+        v(.retentionHours, &retentionHours); v(.timeout, &timeout); v(.pacingMs, &pacingMs)
+        v(.maxHops, &maxHops); v(.sharedHopBudget, &sharedHopBudget); v(.sharedHopBurst, &sharedHopBurst)
+        v(.routeConfirmRounds, &routeConfirmRounds); v(.goodMs, &goodMs); v(.warnMs, &warnMs)
+        v(.lossWarnPct, &lossWarnPct); v(.latencyWarnP95Ms, &latencyWarnP95Ms); v(.jitterWarnMs, &jitterWarnMs)
+        v(.defaultInterval, &defaultInterval); v(.defaultProto, &defaultProto); v(.defaultUdpPort, &defaultUdpPort)
+        v(.storeHistory, &storeHistory); v(.storeDays, &storeDays)
+    }
+
+    /// Configuration of a new target.
+    func newTarget(host: String = "", label: String = "", interval: Double? = nil) -> TargetConfig {
+        TargetConfig(host: host, label: label, interval: interval ?? defaultInterval, proto: defaultProto, udpPort: defaultUdpPort)
+    }
+
+    /// Range of data that can be shown: the database range, or the memory range.
+    var historySeconds: TimeInterval {
+        storeHistory ? Double(storeDays) * 86400 : retentionHours * 3600
+    }
 
     var engine: EngineSettings {
         var e = EngineSettings()
@@ -62,11 +102,21 @@ final class AppModel {
             guard settings != oldValue else { return }
             saveSettings()
             applySettings()
+            if settings.storeDays < oldValue.storeDays, store != nil { startPruning() }
         }
     }
     let names = NameCache()
+    /// Error of the history database (nil when it works or is off).
+    private(set) var storeError: String?
 
     @ObservationIgnored let dispatcher = ProbeDispatcher()
+    @ObservationIgnored private(set) var store: HistoryStore?
+    @ObservationIgnored private var pruneTask: Task<Void, Never>?
+
+    static var databaseURL: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("HopTrace", isDirectory: true)
+            .appendingPathComponent("history.sqlite")
+    }
     @ObservationIgnored let budget = ResponderBudget()
 
     private static let targetsKey = "targets.v1"
@@ -81,6 +131,7 @@ final class AppModel {
             settings = AppSettings()
         }
         budget.configure(rate: settings.sharedHopBudget, burst: settings.sharedHopBurst)
+        if settings.storeHistory { openStore() }
 
         if let data = UserDefaults.standard.data(forKey: Self.targetsKey),
            let configs = try? JSONDecoder().decode([TargetConfig].self, from: data) {
@@ -90,6 +141,59 @@ final class AppModel {
         }
         let saved = UserDefaults.standard.string(forKey: Self.selectionKey).flatMap(UUID.init(uuidString:))
         selection = targets.first { $0.id == saved }?.id ?? targets.first?.id
+        // Write the buffered rounds when the app quits.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.store?.close() }
+        }
+        if let store {
+            let keep = Set(targets.map(\.id))
+            Task.detached(priority: .utility) { store.deleteTargets(except: keep) }
+        }
+    }
+
+    // MARK: History database
+
+    private func openStore() {
+        do {
+            store = try HistoryStore(url: Self.databaseURL)
+            storeError = nil
+            startPruning()
+        } catch {
+            store = nil
+            storeError = "\(error)"
+        }
+    }
+
+    private func closeStore() {
+        pruneTask?.cancel()
+        pruneTask = nil
+        store?.close()
+        store = nil
+    }
+
+    /// Deletes data older than the storage time, at start and then every hour.
+    private func startPruning() {
+        pruneTask?.cancel()
+        pruneTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let store = self.store else { return }
+                let cutoff = Date().addingTimeInterval(-Double(self.settings.storeDays) * 86400)
+                await Task.detached(priority: .utility) { store.prune(before: cutoff) }.value
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
+    }
+
+    /// Deletes all stored and in-memory measurements of all targets.
+    func deleteAllData() {
+        store?.deleteAll()
+        for t in targets { t.clear() }
+    }
+
+    func clearData(_ id: UUID) {
+        guard let t = targets.first(where: { $0.id == id }) else { return }
+        t.clear()
+        store?.delete(target: id)
     }
 
     var selectedTarget: TargetModel? { targets.first { $0.id == selection } }
@@ -108,12 +212,24 @@ final class AppModel {
 
     func update(_ config: TargetConfig) {
         guard let t = targets.first(where: { $0.id == config.id }) else { return }
-        let pathChanged = t.config.host != config.host || t.config.proto != config.proto
-            || t.config.family != config.family || t.config.udpPort != config.udpPort
+        // A new host is a different path: the old data does not apply. A protocol change
+        // keeps the data, so you can compare ICMP and UDP on the timeline.
+        let hostChanged = t.config.host != config.host || t.config.family != config.family
+        let probeChanged = hostChanged || t.config.proto != config.proto || t.config.udpPort != config.udpPort
+            || t.config.interval != config.interval || t.config.payloadLength != config.payloadLength
+            || t.config.paused != config.paused
+        guard probeChanged else {
+            t.config = config   // for example timeline hops or label
+            saveTargets()
+            return
+        }
         t.stop()
         dispatcher.release(flow: config.id)
         t.config = config
-        if pathChanged { t.clear() }
+        if hostChanged {
+            t.clear()
+            store?.delete(target: config.id)
+        }
         if !config.paused { t.start(prober: dispatcher, budget: budget, settings: settings) }
         saveTargets()
     }
@@ -123,6 +239,7 @@ final class AppModel {
         targets[i].stop()
         dispatcher.release(flow: id)
         targets.remove(at: i)
+        store?.delete(target: id)
         if selection == id { selection = targets.first?.id }
         saveTargets()
     }
@@ -133,23 +250,50 @@ final class AppModel {
         update(c)
     }
 
+    func setProtocol(_ id: UUID, _ proto: ProbeProtocol) {
+        guard var c = targets.first(where: { $0.id == id })?.config, c.proto != proto else { return }
+        c.proto = proto
+        update(c)
+    }
+
+    /// Uses the default protocol of the settings for all targets.
+    func applyDefaultProtocolToAll() {
+        for t in targets {
+            var c = t.config
+            c.proto = settings.defaultProto
+            c.udpPort = settings.defaultUdpPort
+            update(c)
+        }
+    }
+
+    func toggleTimelineHop(_ id: UUID, _ hop: IPAddr) {
+        guard var c = targets.first(where: { $0.id == id })?.config else { return }
+        let key = hop.description
+        if let i = c.timelineHops.firstIndex(of: key) { c.timelineHops.remove(at: i) } else { c.timelineHops.append(key) }
+        update(c)
+    }
+
     func move(from source: IndexSet, to destination: Int) {
         targets.move(fromOffsets: source, toOffset: destination)
         saveTargets()
     }
 
     private func attach(_ config: TargetConfig) {
-        let t = TargetModel(config: config, retention: settings.retentionHours * 3600)
+        let t = TargetModel(config: config, retention: settings.retentionHours * 3600, store: store)
         targets.append(t)
-        if !config.paused { t.start(prober: dispatcher, budget: budget, settings: settings) }
+        // Load the recent data from the database first, so the route IDs continue.
+        Task {
+            await t.restore()
+            if !t.config.paused { t.start(prober: dispatcher, budget: budget, settings: settings) }
+        }
     }
 
     private func addDefaultTargets() {
         if let gw = Resolver.defaultGateway() {
-            attach(TargetConfig(host: gw.description, label: "Gateway", interval: 1))
+            attach(settings.newTarget(host: gw.description, label: "Gateway", interval: 1))
         }
-        attach(TargetConfig(host: "1.1.1.1", label: "Cloudflare DNS"))
-        attach(TargetConfig(host: "google.com", label: "Google"))
+        attach(settings.newTarget(host: "1.1.1.1", label: "Cloudflare DNS"))
+        attach(settings.newTarget(host: "google.com", label: "Google"))
         saveTargets()
     }
 
@@ -168,6 +312,10 @@ final class AppModel {
     }
 
     private func applySettings() {
+        if settings.storeHistory != (store != nil) {
+            if settings.storeHistory { openStore() } else { closeStore() }
+            for t in targets { t.store = store }
+        }
         budget.configure(rate: settings.sharedHopBudget, burst: settings.sharedHopBurst)
         for t in targets {
             t.retention = settings.retentionHours * 3600

@@ -34,7 +34,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $model.showAddSheet) {
-            TargetEditor(config: TargetConfig(host: "", interval: model.settings.defaultInterval), isNew: true) { c in
+            TargetEditor(config: model.settings.newTarget(), isNew: true) { c in
                 model.add(c)
             }
         }
@@ -57,7 +57,11 @@ struct SidebarView: View {
                         .contextMenu {
                             Button(t.config.paused ? "Resume" : "Pause") { model.togglePause(t.id) }
                             Button("Edit…") { model.editing = t.config }
-                            Button("Clear Data") { t.clear() }
+                            Picker("Protocol", selection: Binding(get: { t.config.proto }, set: { model.setProtocol(t.id, $0) })) {
+                                Text("ICMP").tag(ProbeProtocol.icmp)
+                                Text("UDP").tag(ProbeProtocol.udp)
+                            }
+                            Button("Clear Data") { model.clearData(t.id) }
                             Divider()
                             Button("Remove", role: .destructive) { model.remove(t.id) }
                         }

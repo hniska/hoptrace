@@ -3,39 +3,122 @@ import HopTraceCore
 import SwiftUI
 
 struct TimelinePane: View {
+    let target: TargetModel
     let detail: DetailModel
-    let routeChanges: [RouteChange]
     let settings: AppSettings
+    @Environment(AppModel.self) private var model
+    @State private var showDatePicker = false
+    @State private var pickedDate = Date()
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Text("Timeline").font(.headline)
-                Text("Drag to set a focus period · double-click to clear")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if detail.frozenAt != nil {
-                    Label("Frozen", systemImage: "pause.circle").font(.caption).foregroundStyle(.orange)
+        VStack(spacing: 0) {
+            header
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+            Divider()
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(detail.series) { s in
+                        LatencyChart(title: title(s), kind: s.kind, buckets: s.buckets, from: detail.from, to: detail.to,
+                                     routeChanges: detail.routeChanges, focus: detail.focus, settings: settings,
+                                     onFocus: { detail.focus = $0 }, onPoint: { detail.focus(around: $0) },
+                                     onPin: s.address.map { ip in { model.toggleTimelineHop(target.id, ip) } })
+                    }
+                    if !detail.series.contains(where: { $0.kind != .destination }) {
+                        Text("Double-click a hop in the table to add its timeline graph here.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-            }
-            LatencyChart(title: "Destination", buckets: detail.destination, from: detail.from, to: detail.to,
-                         routeChanges: routeChanges, focus: detail.focus, settings: settings) { detail.focus = $0 }
-            if let title = detail.hopTitle {
-                LatencyChart(title: title, buckets: detail.hop, from: detail.from, to: detail.to,
-                             routeChanges: routeChanges, focus: detail.focus, settings: settings) { detail.focus = $0 }
-            } else {
-                Text("Select a hop in the table to show its timeline here.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+    }
+
+    private func title(_ s: TimelineSeries) -> String {
+        let name = s.address.flatMap { model.names.name($0) }
+        let addr = s.address?.description ?? "*"
+        let who = name.map { "\($0) (\(addr))" } ?? addr
+        switch s.kind {
+        case .destination: return "Destination · \(who)"
+        case .pinned, .selected: return (s.ttl.map { "Hop \($0) · " } ?? "") + who
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text("Timeline").font(.headline)
+            Text("Click: focus here · drag: focus period")
+                .font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if detail.loading { ProgressView().controlSize(.small) }
+            if detail.fromDatabase {
+                Label("Database", systemImage: "cylinder.split.1x2")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .help("This window is older than the data in memory. It comes from the database.")
+            }
+            ControlGroup {
+                Button {
+                    detail.goBack(limit: settings.historySeconds)
+                } label: { Image(systemName: "chevron.left") }
+                    .help("Go back in time")
+                Button {
+                    pickedDate = detail.frozenAt ?? Date()
+                    showDatePicker = true
+                } label: {
+                    Text(rangeText).monospacedDigit().frame(minWidth: 150)
+                }
+                .help("Go to a date and time")
+                .popover(isPresented: $showDatePicker, arrowEdge: .bottom) { datePopover }
+                Button {
+                    detail.goForward()
+                } label: { Image(systemName: "chevron.right") }
+                    .disabled(detail.isLive)
+                    .help("Go forward in time")
+            }
+            .controlGroupStyle(.navigation)
+            .fixedSize()
+            Button {
+                detail.show(endingAt: detail.isLive ? Date() : nil)
+            } label: {
+                Label(detail.isLive ? "Live" : "Go Live", systemImage: detail.isLive ? "dot.radiowaves.left.and.right" : "play.fill")
+                    .foregroundStyle(detail.isLive ? .green : .primary)
+            }
+            .help(detail.isLive ? "The view follows new data. Click to stop scrolling (probing continues)." : "Follow live data again")
+        }
+    }
+
+    private var rangeText: String {
+        let f = DateFormatter()
+        let sameDay = Calendar.current.isDateInToday(detail.from) && Calendar.current.isDateInToday(detail.to)
+        f.dateFormat = sameDay ? "HH:mm:ss" : "d MMM HH:mm"
+        return "\(f.string(from: detail.from)) – \(detail.isLive ? "now" : f.string(from: detail.to))"
+    }
+
+    private var datePopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Show the window that ends at").font(.headline)
+            DatePicker("End", selection: $pickedDate,
+                       in: Date().addingTimeInterval(-settings.historySeconds)...Date(),
+                       displayedComponents: [.date, .hourAndMinute])
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+            HStack {
+                Button("Now") { detail.show(endingAt: nil); showDatePicker = false }
+                Spacer()
+                Button("Go") { detail.show(endingAt: pickedDate); showDatePicker = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding()
+        .frame(width: 300)
     }
 }
 
 struct LatencyChart: View {
     let title: String
+    let kind: TimelineSeries.Kind
     let buckets: [Stats.Bucket]
     let from: Date
     let to: Date
@@ -43,10 +126,15 @@ struct LatencyChart: View {
     let focus: ClosedRange<Date>?
     let settings: AppSettings
     let onFocus: (ClosedRange<Date>?) -> Void
+    let onPoint: (Date) -> Void
+    let onPin: (() -> Void)?
 
     @State private var dragStart: Date?
     @State private var dragEnd: Date?
     @State private var hover: Date?
+
+    /// Loss bars reach the full height at this loss.
+    private let lossScalePct = 30.0
 
     private struct Point: Identifiable {
         var id: Date { bucket.start }
@@ -55,77 +143,131 @@ struct LatencyChart: View {
         var mid: Date { bucket.start.addingTimeInterval(bucket.end.timeIntervalSince(bucket.start) / 2) }
     }
 
+    private struct Zone: Identifiable {
+        var id: Double { lo }
+        var lo: Double
+        var hi: Double
+        var color: Color
+    }
+
+    /// Points of the average line. The line breaks only where two or more buckets
+    /// have no answer (a single empty bucket is normal timing jitter of the rounds).
     private var points: [Point] {
-        var seg = 0
+        var seg = 0, empty = 0
         var out: [Point] = []
         for b in buckets {
-            if b.avg == nil { seg += 1; continue }
+            if b.avg == nil {
+                empty += 1
+                if empty == 2 { seg += 1 }
+                continue
+            }
+            empty = 0
             out.append(Point(bucket: b, segment: seg))
         }
         return out
     }
 
+    /// Y scale: the avg values set the scale, so one spike does not flatten the graph.
     private var yMax: Double {
-        let m = buckets.compactMap(\.max).max() ?? 10
-        return max(1, m * 1.1)
+        let avgs = buckets.compactMap(\.avg).sorted()
+        guard !avgs.isEmpty else { return 10 }
+        let high = avgs[min(avgs.count - 1, Int(Double(avgs.count) * 0.98))]
+        let m = max(high * 1.5, avgs.last! * 1.1)
+        let steps: [Double] = [1, 2, 5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 1000, 2000, 5000]
+        return steps.first { $0 >= m } ?? m
+    }
+
+    private func zones(_ ymax: Double) -> [Zone] {
+        [Zone(lo: 0, hi: min(settings.goodMs, ymax), color: .green),
+         Zone(lo: min(settings.goodMs, ymax), hi: min(settings.warnMs, ymax), color: .yellow),
+         Zone(lo: min(settings.warnMs, ymax), hi: ymax, color: .red)].filter { $0.hi > $0.lo }
     }
 
     var body: some View {
         let pts = points
         let ymax = yMax
         let visibleChanges = routeChanges.filter { $0.time >= from && $0.time <= to }
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title).font(.caption.weight(.semibold))
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                if let onPin, kind != .destination {
+                    Button(action: onPin) {
+                        Image(systemName: kind == .pinned ? "xmark.circle.fill" : "pin.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help(kind == .pinned ? "Remove this timeline graph" : "Keep this timeline graph")
+                }
                 Spacer()
                 if let h = hover, let b = buckets.first(where: { $0.start <= h && h < $0.end }) {
                     Text(hoverText(b)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                } else {
+                    Text(summary).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             Chart {
+                ForEach(zones(ymax)) { z in
+                    RectangleMark(xStart: .value("From", from), xEnd: .value("To", to),
+                                  yStart: .value("Lo", z.lo), yEnd: .value("Hi", z.hi))
+                        .foregroundStyle(z.color.opacity(z.color == .red ? 0.07 : 0.11))
+                }
                 if let f = selection ?? focus {
-                    RectangleMark(xStart: .value("From", f.lowerBound), xEnd: .value("To", f.upperBound))
-                        .foregroundStyle(Color.accentColor.opacity(0.15))
+                    RectangleMark(xStart: .value("From", max(f.lowerBound, from)), xEnd: .value("To", min(f.upperBound, to)))
+                        .foregroundStyle(Color.accentColor.opacity(0.18))
                 }
                 ForEach(pts) { p in
                     RectangleMark(xStart: .value("Start", p.bucket.start), xEnd: .value("End", p.bucket.end),
-                                  yStart: .value("Min", p.bucket.min ?? 0), yEnd: .value("Max", p.bucket.max ?? 0))
-                        .foregroundStyle(Color.secondary.opacity(0.25))
+                                  yStart: .value("Min", min(p.bucket.min ?? 0, ymax)), yEnd: .value("Max", min(p.bucket.max ?? 0, ymax)))
+                        .foregroundStyle(Color.primary.opacity(0.14))
                 }
                 ForEach(pts) { p in
-                    LineMark(x: .value("Time", p.mid), y: .value("Avg", p.bucket.avg ?? 0), series: .value("Segment", p.segment))
-                        .foregroundStyle(settings.color(forLatency: p.bucket.avg).opacity(0.9))
-                        .lineStyle(StrokeStyle(lineWidth: 1.5))
+                    LineMark(x: .value("Time", p.mid), y: .value("Avg", min(p.bucket.avg ?? 0, ymax)), series: .value("Segment", p.segment))
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                         .interpolationMethod(.linear)
                 }
                 ForEach(buckets.filter { $0.lost > 0 }) { b in
                     RectangleMark(xStart: .value("Start", b.start), xEnd: .value("End", b.end),
-                                  yStart: .value("LossBase", ymax * (1 - 0.25 * b.lossPct / 100)), yEnd: .value("LossTop", ymax))
-                        .foregroundStyle(.red.opacity(0.85))
+                                  yStart: .value("LossBase", 0), yEnd: .value("LossTop", ymax * min(1, b.lossPct / lossScalePct)))
+                        .foregroundStyle(Color.red.opacity(0.8))
                 }
                 ForEach(visibleChanges) { c in
                     RuleMark(x: .value("Route change", c.time))
                         .foregroundStyle(.orange)
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
                 }
                 if let h = hover {
-                    RuleMark(x: .value("Hover", h)).foregroundStyle(.secondary.opacity(0.5))
+                    RuleMark(x: .value("Hover", h)).foregroundStyle(Color.primary.opacity(0.35))
                 }
             }
             .chartXScale(domain: from...to)
             .chartYScale(domain: 0...ymax)
             .chartYAxis {
-                AxisMarks(position: .leading) { v in
-                    AxisGridLine()
-                    AxisValueLabel { if let d = v.as(Double.self) { Text("\(Fmt.ms(d)) ms").font(.caption2) } }
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { v in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Color.primary.opacity(0.12))
+                    AxisValueLabel {
+                        if let d = v.as(Double.self) {
+                            Text("\(Int(d))").font(.caption2.monospacedDigit()).frame(width: 30, alignment: .trailing)
+                        }
+                    }
+                }
+                AxisMarks(position: .trailing, values: [0, ymax / 2, ymax]) { v in
+                    AxisValueLabel {
+                        if let d = v.as(Double.self) {
+                            Text("\(Int((d / ymax * lossScalePct).rounded())) %").font(.caption2.monospacedDigit()).foregroundStyle(.red)
+                                .frame(width: 30, alignment: .leading)
+                        }
+                    }
                 }
             }
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 8)) { v in
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.hour().minute().second())
+                AxisMarks(values: .automatic(desiredCount: 8)) { _ in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Color.primary.opacity(0.12))
+                    AxisTick()
+                    AxisValueLabel(format: to.timeIntervalSince(from) > 86400 ? .dateTime.day().month().hour().minute() : .dateTime.hour().minute())
                 }
             }
+            .chartPlotStyle { $0.border(Color.primary.opacity(0.15), width: 1) }
             .chartOverlay { proxy in
                 GeometryReader { geo in
                     Rectangle().fill(.clear).contentShape(Rectangle())
@@ -133,18 +275,20 @@ struct LatencyChart: View {
                             DragGesture(minimumDistance: 4)
                                 .onChanged { v in
                                     guard let plot = proxy.plotFrame.map({ geo[$0] }) else { return }
-                                    let a = proxy.value(atX: v.startLocation.x - plot.minX, as: Date.self)
-                                    let b = proxy.value(atX: v.location.x - plot.minX, as: Date.self)
-                                    dragStart = a
-                                    dragEnd = b
+                                    dragStart = proxy.value(atX: v.startLocation.x - plot.minX, as: Date.self)
+                                    dragEnd = proxy.value(atX: v.location.x - plot.minX, as: Date.self)
                                 }
                                 .onEnded { _ in
                                     if let s = selection, s.upperBound.timeIntervalSince(s.lowerBound) > 0.5 { onFocus(s) }
                                     dragStart = nil
                                     dragEnd = nil
                                 }
+                                .exclusively(before: SpatialTapGesture().onEnded { v in
+                                    guard let plot = proxy.plotFrame.map({ geo[$0] }),
+                                          let d = proxy.value(atX: v.location.x - plot.minX, as: Date.self) else { return }
+                                    onPoint(d)
+                                })
                         )
-                        .onTapGesture(count: 2) { onFocus(nil) }
                         .onContinuousHover { phase in
                             switch phase {
                             case .active(let loc):
@@ -156,7 +300,7 @@ struct LatencyChart: View {
                         }
                 }
             }
-            .frame(minHeight: 90)
+            .frame(height: kind == .destination ? 130 : 100)
         }
     }
 
@@ -164,6 +308,15 @@ struct LatencyChart: View {
         guard let a = dragStart, let b = dragEnd else { return nil }
         let lo = max(min(a, b), from), hi = min(max(a, b), to)
         return lo <= hi ? lo...hi : nil
+    }
+
+    private var summary: String {
+        let sent = buckets.reduce(0) { $0 + $1.sent }
+        guard sent > 0 else { return "no data" }
+        let lost = buckets.reduce(0) { $0 + $1.lost }
+        let answered = buckets.filter { $0.avg != nil }
+        let avg = answered.reduce(0.0) { $0 + $1.avg! * Double($1.sent - $1.lost) } / Double(max(1, sent - lost))
+        return "avg \(Fmt.ms(answered.isEmpty ? nil : avg)) ms · loss \(Fmt.pct(Double(lost) / Double(sent) * 100)) % · ms (left), loss (right)"
     }
 
     private func hoverText(_ b: Stats.Bucket) -> String {

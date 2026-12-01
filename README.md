@@ -5,18 +5,24 @@ It works like PingPlotter: it sends a traceroute probe round to each target at a
 interval and shows latency and packet loss for **each hop** on the path.
 
 It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-monitor)
-(HomeTrace), but it is a desktop app. It keeps data in memory only. When you quit the app,
-the measurements are lost. The app keeps only your target list and settings.
+(HomeTrace), but it is a desktop app. It saves all measurements in a SQLite database
+(default: 30 days), so you can go back in time, also after a restart.
 
 ## Features
 
 - Continuous traceroute to many targets at the same time (interval 0.2 s to 60 s).
 - Hop table: Avg, Min, Max, current, p95, jitter, loss %, sent, and a latency graph for each hop.
 - Reverse DNS names for each hop.
-- Timeline for the destination and for a selected hop: min–max band, average line, loss bars.
-- **Focus period**: drag on a timeline to select a time window. The hop table then shows
-  the statistics for that window only. Double-click or press Esc to clear the focus.
-- **Freeze view**: stop the live scroll while probing continues.
+- Timeline graphs: one for the destination, and one for each hop that you add.
+  Double-click a hop in the table (or use its context menu) to add or remove its graph.
+  The graph follows the router by its address, also when the route changes.
+  Each graph shows the average line, the min–max band, latency color zones, and red loss bars
+  (loss scale on the right).
+- **Focus period**: click on a timeline to show the hop table for that time, or drag to
+  select a time window. Press Esc or click "Clear Focus" to show the full range again.
+- **Go back in time**: use the arrows above the timelines, or click the time range and
+  select a date. "Go Live" shows the newest data again. Windows older than the data in
+  memory come from the database.
 - Route-change detection. The table splits the statistics per route, so one hop never mixes
   two routers. The "Route changes" button shows the old and new path side by side.
 - Problem attribution. Loss at a hop is important only when it continues to all later hops.
@@ -24,7 +30,11 @@ the measurements are lost. The app keeps only your target list and settings.
 - Estimated MOS (E-model, G.711) for the destination.
 - Status for each target (OK / Warning / Down) in the sidebar and in the menu bar.
 - "Copy as Text" puts an mtr-style table on the clipboard (for example for your ISP).
-- Probe protocol for each target: **ICMP** (default) or **UDP**.
+- Probe protocol: **ICMP** (default) or **UDP**. Set the default for new targets in
+  Settings › Probing ("Use for All Targets" changes all targets). Change one target with the
+  ICMP/UDP control in the toolbar, or in the target menu in the sidebar. The data stays
+  when you change the protocol.
+- SQLite database with all rounds and route changes.
 - IPv4 and IPv6.
 
 ## Requirements
@@ -105,6 +115,17 @@ burst 6). When the budget is used up, the probe is not sent. The hop shows fewer
 probes, but no loss. The destination probe is always sent. You can change or turn off the
 budget in Settings.
 
+### Data storage
+
+- The app writes each round to `~/Library/Application Support/HopTrace/history.sqlite`
+  (one transaction every 2 seconds). It deletes data older than the storage time
+  (Settings › Data, default 30 days) every hour.
+- The newest data (default 12 hours) is also in memory, for fast graphs. At start, the app
+  loads this data from the database. Then the route numbers continue.
+- A round is one row: target, time, route, and a compact binary record of all hops
+  (`RoundCodec`). About 100–200 bytes for each round.
+- To turn off the database, clear "Save measurements in a database" in Settings.
+
 ### Statistics
 
 - Loss % uses only probes that were sent. Missing rounds (for example when the Mac sleeps)
@@ -117,7 +138,7 @@ budget in Settings.
 
 | Path | Content |
 |---|---|
-| `Packages/HopTraceCore` | Engine: sockets, packets, trace sessions, route tracking, statistics. Unit tests. |
+| `Packages/HopTraceCore` | Engine: sockets, packets, trace sessions, route tracking, statistics, SQLite store. Unit tests. |
 | `Packages/HopTraceCore/Sources/hoptrace-cli` | Command-line tool |
 | `App/Sources` | SwiftUI app |
 | `project.yml` | XcodeGen project definition |
@@ -125,7 +146,6 @@ budget in Settings.
 
 ## Limits
 
-- No long-term storage. Data older than the retention time (default 12 h, maximum 48 h) is
-  deleted from memory.
+- The longest time range of one view is 48 hours. Use the arrows to see older data.
 - No alerts or notifications yet.
 - No TCP probes.

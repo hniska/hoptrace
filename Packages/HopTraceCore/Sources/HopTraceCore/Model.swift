@@ -1,7 +1,6 @@
 import Foundation
 
-/// User configuration of one monitored target. Stored as JSON (only the configuration
-/// is kept between launches; measurements live in memory only).
+/// User configuration of one monitored target. Stored as JSON.
 public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
     public enum AddressFamily: String, Codable, Sendable, CaseIterable {
         case auto, v4, v6
@@ -18,12 +17,14 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
     public var paused: Bool
     public var icmpIdentifier: UInt16
     public var flowSum: UInt16
+    /// Hops (responder addresses) that have their own timeline graph.
+    public var timelineHops: [String]
 
     public init(id: UUID = UUID(), host: String, label: String = "", interval: Double = 2.5,
                 proto: ProbeProtocol = .icmp, udpPort: UInt16 = 33434, family: AddressFamily = .auto,
                 payloadLength: Int = 32, paused: Bool = false,
                 icmpIdentifier: UInt16 = UInt16.random(in: 1...UInt16.max),
-                flowSum: UInt16 = UInt16.random(in: 1...0xfffe)) {
+                flowSum: UInt16 = UInt16.random(in: 1...0xfffe), timelineHops: [String] = []) {
         self.id = id
         self.host = host
         self.label = label
@@ -35,6 +36,29 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
         self.paused = paused
         self.icmpIdentifier = icmpIdentifier
         self.flowSum = flowSum
+        self.timelineHops = timelineHops
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, host, label, interval, proto, udpPort, family, payloadLength, paused, icmpIdentifier, flowSum, timelineHops
+    }
+
+    /// Decodes configurations of older app versions too: missing keys get default values.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = TargetConfig(host: "")
+        id = try c.decode(UUID.self, forKey: .id)
+        host = try c.decode(String.self, forKey: .host)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? d.label
+        interval = try c.decodeIfPresent(Double.self, forKey: .interval) ?? d.interval
+        proto = try c.decodeIfPresent(ProbeProtocol.self, forKey: .proto) ?? d.proto
+        udpPort = try c.decodeIfPresent(UInt16.self, forKey: .udpPort) ?? d.udpPort
+        family = try c.decodeIfPresent(AddressFamily.self, forKey: .family) ?? d.family
+        payloadLength = try c.decodeIfPresent(Int.self, forKey: .payloadLength) ?? d.payloadLength
+        paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? d.paused
+        icmpIdentifier = try c.decodeIfPresent(UInt16.self, forKey: .icmpIdentifier) ?? d.icmpIdentifier
+        flowSum = try c.decodeIfPresent(UInt16.self, forKey: .flowSum) ?? d.flowSum
+        timelineHops = try c.decodeIfPresent([String].self, forKey: .timelineHops) ?? []
     }
 
     public var displayName: String { label.isEmpty ? host : label }

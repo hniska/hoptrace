@@ -427,6 +427,25 @@ public enum Stats {
                           sent: sent[i], lost: lost[i])
         }
     }
+
+    /// Selects the result of the hop where `responder` answers, for `timeline`.
+    /// For each route it uses the TTL where the responder answered most often, so lost
+    /// probes at that hop count as loss. Rounds of routes without the responder give nil.
+    public static func hopSelector(responder: IPAddr, rounds: some Collection<RoundRecord>) -> @Sendable (RoundRecord) -> HopResult? {
+        var counts: [Int: [Int: Int]] = [:]   // route → ttl → answers
+        for r in rounds {
+            for (i, h) in r.hops.enumerated() where h.status == .answered && h.responder == responder {
+                counts[r.routeID, default: [:]][i + 1, default: 0] += 1
+            }
+        }
+        let ttlByRoute = counts.mapValues { $0.max { $0.value < $1.value }!.key }
+        return { r in
+            guard let ttl = ttlByRoute[r.routeID], ttl <= r.hops.count else { return nil }
+            let h = r.hops[ttl - 1]
+            if h.status == .answered, h.responder != responder { return nil }
+            return h
+        }
+    }
 }
 
 // MARK: - Status

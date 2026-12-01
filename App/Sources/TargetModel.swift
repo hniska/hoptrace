@@ -2,7 +2,8 @@ import Foundation
 import HopTraceCore
 import Observation
 
-/// One monitored target: configuration, live state and in-memory history.
+/// One monitored target: configuration, live state, in-memory history, and the link to
+/// the history database.
 @MainActor
 @Observable
 final class TargetModel: Identifiable {
@@ -32,17 +33,43 @@ final class TargetModel: Identifiable {
     /// previous route when the path did not change.
     @ObservationIgnored private var routeMap: [Int: Int] = [:]
     @ObservationIgnored private var maxRouteID = 0
+    /// Database for long-term data (nil when storage is off).
+    @ObservationIgnored var store: HistoryStore?
 
     var retention: TimeInterval {
         get { history.retention }
         set { history.retention = newValue }
     }
 
-    init(config: TargetConfig, retention: TimeInterval) {
+    init(config: TargetConfig, retention: TimeInterval, store: HistoryStore?) {
         self.config = config
         self.id = config.id
         self.history = RoundHistory(retention: retention)
+        self.store = store
         if let ip = IPAddr(config.host) { address = ip }
+    }
+
+    /// Loads the data of the memory retention time from the database. Call before `start`.
+    func restore() async {
+        guard let store else { return }
+        let id = self.id
+        let from = Date().addingTimeInterval(-history.retention)
+        let (rounds, changes, maxRoute) = await Task.detached(priority: .userInitiated) {
+            (store.rounds(target: id, from: from, to: .distantFuture),
+             store.routeChanges(target: id, from: from, to: .distantFuture),
+             store.maxRouteID(target: id))
+        }.value
+        guard history.rounds.isEmpty else { return }
+        for r in rounds { history.append(r) }
+        for c in changes { history.append(c) }
+        maxRouteID = max(maxRouteID, maxRoute)
+        routeChanges = history.routeChanges
+        if let last = rounds.last {
+            lastLost = last.destination.status != .answered
+            lastRTT = last.destination.rtt.map(Double.init)
+            sparkline = rounds.suffix(60).map { $0.destination.rtt.map(Double.init) }
+        }
+        revision += 1
     }
 
     var displayName: String { config.displayName }
@@ -111,10 +138,12 @@ final class TargetModel: Identifiable {
             routeMap[c.newRouteID] = maxRouteID
             c.newRouteID = maxRouteID
             history.append(c)
+            store?.append(c, target: id)
             routeChanges = history.routeChanges
         case .round(var r):
             r.routeID = globalRouteID(for: r)
             history.append(r)
+            store?.append(r, target: id)
             if routeChanges.count != history.routeChanges.count { routeChanges = history.routeChanges }
             lastLost = r.destination.status != .answered
             lastRTT = r.destination.rtt.map(Double.init)
