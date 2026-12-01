@@ -26,6 +26,7 @@ struct TargetDetailView: View {
                 .frame(minHeight: 200, idealHeight: 340)
         }
         .toolbar { toolbar }
+        .focusedSceneValue(\.exportActions, exportActions)
         .navigationTitle(target.displayName)
         .navigationSubtitle(target.address?.description ?? target.config.host)
         .onAppear { refresh(force: true) }
@@ -37,6 +38,8 @@ struct TargetDetailView: View {
         .onChange(of: model.settings) { refresh(force: true) }
         .onChange(of: target.config.timelineHops) { refresh(force: true) }
     }
+
+    private var exportActions: ExportActions { Exporter.actions(target: target, detail: detail, model: model) }
 
     private func refresh(force: Bool) {
         detail.refresh(target, settings: model.settings, force: force)
@@ -160,15 +163,12 @@ struct TargetDetailView: View {
                 RouteChangesView(changes: target.routeChanges)
             }
 
-            Button {
-                let text = Report.text(title: "\(target.displayName) (\(target.address?.description ?? target.config.host), \(target.config.proto.rawValue.uppercased()))",
-                                       stats: detail.stats, name: { model.names.cached($0) })
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
+            Menu {
+                ExportMenuItems(actions: exportActions)
             } label: {
-                Label("Copy as Text", systemImage: "doc.on.doc")
+                Label("Export", systemImage: "square.and.arrow.up")
             }
-            .help("Copy the hop table as text")
+            .help("Export the hop table and the samples as CSV, export or copy an image, copy as text")
 
             Button {
                 model.togglePause(target.id)

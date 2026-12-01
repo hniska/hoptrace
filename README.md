@@ -30,6 +30,10 @@ It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-m
 - Estimated MOS (E-model, G.711) for the destination.
 - Status for each target (OK / Warning / Down) in the sidebar and in the menu bar.
 - "Copy as Text" puts an mtr-style table on the clipboard (for example for your ISP).
+- Export menu (toolbar button and File › Export): "Export Hop Table as CSV…", "Export Samples as CSV…"
+  (one row for each hop in each round, for the shown time range, also from the database),
+  "Export Image…" (PNG of the hop table and the timelines, 2x), "Copy Image" and "Copy as Text".
+  The file name is `target_yyyy-MM-dd_HHmm.csv`. CSV files follow RFC 4180. Times are UTC (ISO 8601).
 - Probe protocol: **ICMP** (default) or **UDP**. Set the default for new targets in
   Settings › Probing ("Use for All Targets" changes all targets). Change one target with the
   ICMP/UDP control in the toolbar, or in the target menu in the sidebar. The data stays

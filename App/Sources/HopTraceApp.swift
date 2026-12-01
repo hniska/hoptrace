@@ -18,6 +18,7 @@ struct HopTraceApp: App {
                 Button("New Target…") { model.showAddSheet = true }
                     .keyboardShortcut("n")
             }
+            ExportCommands()
         }
 
         Settings {

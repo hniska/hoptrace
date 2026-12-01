@@ -21,6 +21,12 @@ enum Fmt {
         return f
     }()
 
+    static let dateTime: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+
     static func interval(_ s: Double) -> String {
         s < 1 ? String(format: "%.0f ms", s * 1000) : (s == s.rounded() ? String(format: "%.0f s", s) : String(format: "%.1f s", s))
     }
