@@ -119,6 +119,34 @@ final class AppModel {
     }
     @ObservationIgnored let budget = ResponderBudget()
 
+    // MARK: Timeline comments
+    /// Comments live in their own JSON file, so they stay when the database is off.
+    @ObservationIgnored let commentStore = CommentStore(
+        url: URL.applicationSupportDirectory.appendingPathComponent("HopTrace", isDirectory: true)
+            .appendingPathComponent("comments.json"))
+    /// Changes at every comment change, so views that read comments update.
+    private(set) var commentRevision = 0
+
+    func comments(for target: UUID, from: Date? = nil, to: Date? = nil) -> [TimelineComment] {
+        _ = commentRevision
+        return commentStore.comments(target: target, from: from, to: to)
+    }
+
+    func addComment(target: UUID, time: Date, text: String) {
+        commentStore.add(target: target, time: time, text: text)
+        commentRevision += 1
+    }
+
+    func editComment(_ id: UUID, text: String) {
+        commentStore.edit(id, text: text)
+        commentRevision += 1
+    }
+
+    func deleteComment(_ id: UUID) {
+        commentStore.delete(id)
+        commentRevision += 1
+    }
+
     private static let targetsKey = "targets.v1"
     private static let settingsKey = "settings.v1"
     private static let selectionKey = "selection"
@@ -240,6 +268,8 @@ final class AppModel {
         dispatcher.release(flow: id)
         targets.remove(at: i)
         store?.delete(target: id)
+        commentStore.delete(target: id)
+        commentRevision += 1
         if selection == id { selection = targets.first?.id }
         saveTargets()
     }

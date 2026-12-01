@@ -23,6 +23,12 @@ It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-m
 - **Go back in time**: use the arrows above the timelines, or click the time range and
   select a date. "Go Live" shows the newest data again. Windows older than the data in
   memory come from the database.
+- **Timeline comments**: right-click a timeline graph and choose "Add Comment Here...".
+  The comment shows as a purple marker on all graphs of the target. Point at the marker to
+  read the text. Click the marker to edit or delete the comment. The "Comments" button shows
+  the list of comments. Click a comment to go to its time. Comments are in
+  `~/Library/Application Support/HopTrace/comments.json`, not in the database. They stay
+  when you clear the data. HopTrace deletes them when you remove the target.
 - Route-change detection. The table splits the statistics per route, so one hop never mixes
   two routers. The "Route changes" button shows the old and new path side by side.
 - Problem attribution. Loss at a hop is important only when it continues to all later hops.

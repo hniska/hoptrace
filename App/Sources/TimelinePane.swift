@@ -9,6 +9,8 @@ struct TimelinePane: View {
     @Environment(AppModel.self) private var model
     @State private var showDatePicker = false
     @State private var pickedDate = Date()
+    @State private var commentDraft: CommentDraft?
+    @State private var showComments = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -22,7 +24,10 @@ struct TimelinePane: View {
                         LatencyChart(title: title(s), kind: s.kind, buckets: s.buckets, from: detail.from, to: detail.to,
                                      routeChanges: detail.routeChanges, focus: detail.focus, settings: settings,
                                      onFocus: { detail.focus = $0 }, onPoint: { detail.focus(around: $0) },
-                                     onPin: s.address.map { ip in { model.toggleTimelineHop(target.id, ip) } })
+                                     onPin: s.address.map { ip in { model.toggleTimelineHop(target.id, ip) } },
+                                     comments: model.comments(for: target.id, from: detail.from, to: detail.to),
+                                     onAddComment: { commentDraft = CommentDraft(time: $0) },
+                                     onEditComment: { commentDraft = CommentDraft(editing: $0) })
                     }
                     if !detail.series.contains(where: { $0.kind != .destination }) {
                         Text("Double-click a hop in the table to add its timeline graph here.")
@@ -32,6 +37,13 @@ struct TimelinePane: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+            }
+        }
+        .sheet(item: $commentDraft) { draft in
+            CommentEditor(draft: draft) { text in
+                if let id = draft.id { model.editComment(id, text: text) } else { model.addComment(target: target.id, time: draft.time, text: text) }
+            } onDelete: {
+                if let id = draft.id { model.deleteComment(id) }
             }
         }
     }
@@ -58,6 +70,11 @@ struct TimelinePane: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .help("This window is older than the data in memory. It comes from the database.")
             }
+            Button { showComments = true } label: {
+                Label("Comments", systemImage: "text.bubble")
+            }
+            .help("Show the comments of this target")
+            .popover(isPresented: $showComments, arrowEdge: .bottom) { commentsPopover }
             ControlGroup {
                 Button {
                     detail.goBack(limit: settings.historySeconds)
@@ -96,6 +113,46 @@ struct TimelinePane: View {
         return "\(f.string(from: detail.from)) – \(detail.isLive ? "now" : f.string(from: detail.to))"
     }
 
+    private var commentsPopover: some View {
+        let list = model.comments(for: target.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Comments").font(.headline)
+            if list.isEmpty {
+                Text("No comments. Right-click a graph and choose \"Add Comment Here…\".")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(list) { c in
+                            Button { goTo(c) } label: {
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(c.time.formatted(date: .abbreviated, time: .standard))
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    Text(c.text).lineLimit(2).multilineTextAlignment(.leading)
+                                    if let a = c.author { Text("· \(a)").font(.caption).foregroundStyle(.secondary) }
+                                    Spacer(minLength: 0)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, 3)
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+            }
+        }
+        .padding()
+        .frame(width: 380)
+    }
+
+    /// Shows the window with the comment in the middle, and focuses the comment.
+    private func goTo(_ c: TimelineComment) {
+        detail.show(endingAt: c.time.addingTimeInterval(detail.range.seconds / 2))
+        detail.focus(around: c.time)
+        showComments = false
+    }
+
     private var datePopover: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Show the window that ends at").font(.headline)
@@ -128,10 +185,16 @@ struct LatencyChart: View {
     let onFocus: (ClosedRange<Date>?) -> Void
     let onPoint: (Date) -> Void
     let onPin: (() -> Void)?
+    /// Comments in the shown window, drawn as purple markers.
+    var comments: [TimelineComment] = []
+    /// Right-click menu "Add Comment Here…" (time under the pointer).
+    var onAddComment: ((Date) -> Void)?
+    var onEditComment: ((TimelineComment) -> Void)?
 
     @State private var dragStart: Date?
     @State private var dragEnd: Date?
     @State private var hover: Date?
+    @State private var hoverComment: TimelineComment?
 
     /// Loss bars reach the full height at this loss.
     private let lossScalePct = 30.0
@@ -199,7 +262,9 @@ struct LatencyChart: View {
                     .help(kind == .pinned ? "Remove this timeline graph" : "Keep this timeline graph")
                 }
                 Spacer()
-                if let h = hover, let b = buckets.first(where: { $0.start <= h && h < $0.end }) {
+                if let c = hoverComment {
+                    Label(c.text, systemImage: "text.bubble.fill").font(.caption).foregroundStyle(.purple).lineLimit(1)
+                } else if let h = hover, let b = buckets.first(where: { $0.start <= h && h < $0.end }) {
                     Text(hoverText(b)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 } else {
                     Text(summary).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -235,6 +300,14 @@ struct LatencyChart: View {
                     RuleMark(x: .value("Route change", c.time))
                         .foregroundStyle(.orange)
                         .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                }
+                ForEach(comments) { c in
+                    RuleMark(x: .value("Comment", c.time))
+                        .foregroundStyle(Color.purple.opacity(0.85))
+                        .lineStyle(StrokeStyle(lineWidth: 1.5))
+                        .annotation(position: .top, spacing: 0) {
+                            Image(systemName: "text.bubble.fill").font(.system(size: 10)).foregroundStyle(.purple)
+                        }
                 }
                 if let h = hover {
                     RuleMark(x: .value("Hover", h)).foregroundStyle(Color.primary.opacity(0.35))
@@ -284,8 +357,9 @@ struct LatencyChart: View {
                                     dragEnd = nil
                                 }
                                 .exclusively(before: SpatialTapGesture().onEnded { v in
-                                    guard let plot = proxy.plotFrame.map({ geo[$0] }),
-                                          let d = proxy.value(atX: v.location.x - plot.minX, as: Date.self) else { return }
+                                    guard let plot = proxy.plotFrame.map({ geo[$0] }) else { return }
+                                    if let c = comment(atX: v.location.x - plot.minX, proxy) { onEditComment?(c); return }
+                                    guard let d = proxy.value(atX: v.location.x - plot.minX, as: Date.self) else { return }
                                     onPoint(d)
                                 })
                         )
@@ -294,14 +368,28 @@ struct LatencyChart: View {
                             case .active(let loc):
                                 guard let plot = proxy.plotFrame.map({ geo[$0] }) else { return }
                                 hover = proxy.value(atX: loc.x - plot.minX, as: Date.self)
+                                hoverComment = comment(atX: loc.x - plot.minX, proxy)
                             case .ended:
                                 hover = nil
+                                hoverComment = nil
+                            }
+                        }
+                        .help(hoverComment?.text ?? "")
+                        .contextMenu {
+                            if let onAddComment, let h = hover {
+                                Button("Add Comment Here…") { onAddComment(h) }
                             }
                         }
                 }
             }
             .frame(height: kind == .destination ? 130 : 100)
         }
+    }
+
+    /// The comment marker within 6 points of `x` (plot coordinates), if any.
+    private func comment(atX x: CGFloat, _ proxy: ChartProxy) -> TimelineComment? {
+        comments.compactMap { c in proxy.position(forX: c.time).map { (c, abs($0 - x)) } }
+            .filter { $0.1 <= 6 }.min { $0.1 < $1.1 }?.0
     }
 
     private var selection: ClosedRange<Date>? {
@@ -323,5 +411,55 @@ struct LatencyChart: View {
         let t = Fmt.time.string(from: b.start)
         guard b.sent > 0 else { return "\(t)  no data" }
         return "\(t)  avg \(Fmt.ms(b.avg))  min \(Fmt.ms(b.min))  max \(Fmt.ms(b.max)) ms  loss \(Fmt.pct(b.lossPct)) %  (\(b.sent))"
+    }
+}
+
+/// Data of the comment sheet: a new comment (id nil) or an existing one.
+struct CommentDraft: Identifiable {
+    var id: UUID?
+    var time: Date
+    var text = ""
+
+    init(time: Date) { self.time = time }
+    init(editing c: TimelineComment) { id = c.id; time = c.time; text = c.text }
+}
+
+/// Sheet to add, edit or delete one comment.
+struct CommentEditor: View {
+    let draft: CommentDraft
+    let onSave: (String) -> Void
+    let onDelete: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(draft.id == nil ? "Add Comment" : "Edit Comment").font(.headline)
+            Text(draft.time.formatted(date: .abbreviated, time: .standard))
+                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            TextField("Comment", text: $text, axis: .vertical)
+                .lineLimit(3...6)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(save)
+            HStack {
+                if draft.id != nil {
+                    Button("Delete", role: .destructive) { onDelete(); dismiss() }
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save", action: save).keyboardShortcut(.defaultAction)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding()
+        .frame(width: 360)
+        .onAppear { text = draft.text }
+    }
+
+    private func save() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        onSave(t)
+        dismiss()
     }
 }
