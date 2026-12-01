@@ -8,6 +8,15 @@ public struct RouteTracker: Sendable {
     public struct Route: Equatable, Sendable {
         public var hops: [IPAddr?]
         public var reachedDestination: Bool
+
+        public init(hops: [IPAddr?], reachedDestination: Bool) {
+            self.hops = hops
+            self.reachedDestination = reachedDestination
+        }
+
+        public init(_ r: RoundRecord) {
+            self.init(hops: r.hops.map(\.responder), reachedDestination: r.destinationTTL != nil)
+        }
     }
 
     public private(set) var current: Route?
@@ -27,7 +36,7 @@ public struct RouteTracker: Sendable {
         self.confirmRounds = confirmRounds
     }
 
-    static func compatible(_ a: Route, _ b: Route) -> Bool {
+    public static func compatible(_ a: Route, _ b: Route) -> Bool {
         if a.reachedDestination && b.reachedDestination && a.hops.count != b.hops.count { return false }
         for i in 0..<min(a.hops.count, b.hops.count) {
             if let x = a.hops[i], let y = b.hops[i], x != y { return false }

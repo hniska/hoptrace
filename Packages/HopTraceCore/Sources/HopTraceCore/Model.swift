@@ -128,4 +128,6 @@ public enum SessionEvent: Sendable {
     case resolveFailed(String)
     case round(RoundRecord)
     case routeChange(RouteChange)
+    /// Sending probes failed (for example "No route to host"). Nil when sending works again.
+    case sendError(String?)
 }

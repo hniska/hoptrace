@@ -21,6 +21,7 @@ public actor TraceSession {
     private var roundsWithoutDestination = 0
 
     private var loop: Task<Void, Never>?
+    private var lastSendError: String?
 
     public init(config: TargetConfig, prober: Prober, budget: ResponderBudget, settings: EngineSettings,
                 address: IPAddr? = nil, emit: @escaping @Sendable (SessionEvent) -> Void) {
@@ -157,6 +158,14 @@ public actor TraceSession {
             case .notProbed: results.append(.notProbed)
             case .failed: results.append(HopResult(status: .failed))
             }
+        }
+
+        // Report send errors once, and report when they stop.
+        let failure = outcomes.lazy.compactMap { o -> String? in if case .failed(let m) = o { return m } else { return nil } }.first
+        let anyReply = outcomes.contains { if case .reply = $0 { return true } else { return false } }
+        if failure != lastSendError, failure != nil || anyReply {
+            lastSendError = failure
+            emit(.sendError(failure))
         }
 
         let hops = destTTL.map { Array(results.prefix($0)) } ?? results

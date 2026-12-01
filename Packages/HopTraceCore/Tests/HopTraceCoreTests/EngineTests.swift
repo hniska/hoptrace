@@ -130,6 +130,20 @@ import Testing
         #expect(row.stats.notProbed >= 1)
     }
 
+    @Test func sendErrorsAreReportedOnceAndCleared() async {
+        let net = SimulatedNetwork(path: ["192.168.1.1"])
+        net.sendFailure = "No route to host"
+        let c = Collector()
+        let s = session(net, collector: c)
+        _ = await s.runRound(index: 0, at: Date())
+        _ = await s.runRound(index: 1, at: Date())
+        #expect(c.sendErrors == ["No route to host"])
+        net.sendFailure = nil
+        _ = await s.runRound(index: 2, at: Date())
+        #expect(c.sendErrors == ["No route to host", nil])
+        #expect(c.rounds.last?.destination.status == .answered)
+    }
+
     @Test func budgetTokenBucket() {
         let b = ResponderBudget(rate: 1, burst: 2)
         let r = ip("10.0.0.1")

@@ -1,0 +1,25 @@
+[tools]
+xcodegen = "latest"
+
+[tasks.gen]
+description = "Generate the Xcode project"
+run = "xcodegen generate --quiet"
+
+[tasks.test]
+description = "Run the core unit tests (set HOPTRACE_NETWORK_TESTS=1 for internet tests)"
+run = "swift test --package-path Packages/HopTraceCore"
+
+[tasks.build]
+description = "Build HopTrace.app (Release) into build/"
+depends = ["gen"]
+run = "xcodebuild -project HopTrace.xcodeproj -scheme HopTrace -configuration Release -derivedDataPath build/dd -quiet build && rm -rf build/HopTrace.app && cp -R build/dd/Build/Products/Release/HopTrace.app build/"
+
+[tasks.run]
+description = "Build and open the app"
+depends = ["build"]
+run = "open build/HopTrace.app"
+
+[tasks.install]
+description = "Copy the app to /Applications"
+depends = ["build"]
+run = "rm -rf /Applications/HopTrace.app && cp -R build/HopTrace.app /Applications/"

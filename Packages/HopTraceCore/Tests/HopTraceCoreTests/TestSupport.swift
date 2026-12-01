@@ -23,6 +23,7 @@ final class Collector: @unchecked Sendable {
     func add(_ e: SessionEvent) { lock.withLock { _events.append(e) } }
     var events: [SessionEvent] { lock.withLock { _events } }
     var rounds: [RoundRecord] { events.compactMap { if case .round(let r) = $0 { return r } else { return nil } } }
+    var sendErrors: [String?] { events.compactMap { if case .sendError(let m) = $0 { return .some(m) } else { return nil } } }
     var changes: [RouteChange] { events.compactMap { if case .routeChange(let c) = $0 { return c } else { return nil } } }
 }
 
@@ -32,6 +33,7 @@ final class SimulatedNetwork: Prober, @unchecked Sendable {
     private var _path: [IPAddr]
     private var _silent: Set<IPAddr> = []
     private var _probes: [ProbeRequest] = []
+    private var _sendFailure: String?
 
     init(path: [String]) { _path = path.map(ip) }
 
@@ -43,14 +45,19 @@ final class SimulatedNetwork: Prober, @unchecked Sendable {
         get { lock.withLock { _silent } }
         set { lock.withLock { _silent = newValue } }
     }
+    var sendFailure: String? {
+        get { lock.withLock { _sendFailure } }
+        set { lock.withLock { _sendFailure = newValue } }
+    }
     var probes: [ProbeRequest] { lock.withLock { _probes } }
     func resetProbes() { lock.withLock { _probes.removeAll() } }
 
     func probe(_ r: ProbeRequest) async -> ProbeOutcome {
-        let (path, silent) = lock.withLock { () -> ([IPAddr], Set<IPAddr>) in
+        let (path, silent, failure) = lock.withLock { () -> ([IPAddr], Set<IPAddr>, String?) in
             _probes.append(r)
-            return (_path, _silent)
+            return (_path, _silent, _sendFailure)
         }
+        if let failure { return .failed(failure) }
         let hopIndex = min(r.ttl, path.count) - 1
         let responder = path[hopIndex]
         if silent.contains(responder) { return .timeout }

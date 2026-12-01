@@ -1,0 +1,78 @@
+import HopTraceCore
+import SwiftUI
+
+@main
+struct HopTraceApp: App {
+    @State private var model = AppModel()
+
+    var body: some Scene {
+        Window("HopTrace", id: "main") {
+            ContentView()
+                .environment(model)
+                .frame(minWidth: 980, minHeight: 620)
+        }
+        .defaultSize(width: 1360, height: 860)
+        .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("New Target…") { model.showAddSheet = true }
+                    .keyboardShortcut("n")
+            }
+        }
+
+        Settings {
+            SettingsView()
+                .environment(model)
+        }
+
+        MenuBarExtra {
+            MenuBarContent()
+                .environment(model)
+        } label: {
+            Image(systemName: model.worstStatus.symbol)
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+struct MenuBarContent: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("HopTrace").font(.headline)
+            Divider()
+            ForEach(model.targets) { t in
+                Button {
+                    model.selection = t.id
+                    openMain()
+                } label: {
+                    HStack {
+                        Circle().fill(t.config.paused ? .gray : t.status.color).frame(width: 8, height: 8)
+                        Text(t.displayName).lineLimit(1)
+                        Spacer()
+                        Text(t.lastLost ? "lost" : Fmt.ms(t.lastRTT) + " ms").monospacedDigit().foregroundStyle(.secondary)
+                        Text(Fmt.pct(t.recentLossPct) + " %").monospacedDigit().foregroundStyle(lossColor(t.recentLossPct))
+                            .frame(width: 44, alignment: .trailing)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Divider()
+            HStack {
+                Button("Open HopTrace") { openMain() }
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }
+            }
+        }
+        .padding(12)
+        .frame(width: 320)
+    }
+
+    private func openMain() {
+        openWindow(id: "main")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}

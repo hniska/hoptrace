@@ -9,6 +9,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "HopTraceCore"),
+        .executableTarget(name: "hoptrace-cli", dependencies: ["HopTraceCore"]),
         .testTarget(name: "HopTraceCoreTests", dependencies: ["HopTraceCore"]),
     ]
 )
