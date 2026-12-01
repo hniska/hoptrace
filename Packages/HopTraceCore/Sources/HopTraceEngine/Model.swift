@@ -76,7 +76,7 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
 }
 
 /// Engine settings shared by all targets.
-public struct EngineSettings: Sendable, Equatable {
+public struct EngineSettings: Codable, Sendable, Equatable {
     public var timeout: Double = 3.0               // seconds
     public var maxHops: Int = 30
     /// Spread the probes of one round over this time (ms) instead of sending a burst.

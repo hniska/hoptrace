@@ -33,6 +33,8 @@ shift $((OPTIND - 1))
 [[ $# -gt 0 ]] || usage
 
 pkg=$(cd "$(dirname "${BASH_SOURCE[0]}")/../Packages/HopTraceCore" && pwd)
+# One source dir, output dir and .build volume for each checkout (jj workspaces can build at the same time).
+ws=$(printf %s "$pkg" | shasum | cut -c1-8)
 
 sdk= products=() prev=
 for a in "$@"; do
@@ -41,16 +43,16 @@ for a in "$@"; do
   prev=$a
 done
 
-"${SSH[@]}" -- "$host" 'mkdir -p ~/.cache/hoptrace-linux/src ~/.cache/hoptrace-linux/out ~/.cache/hoptrace-linux/libc'
+"${SSH[@]}" -- "$host" "mkdir -p ~/.cache/hoptrace-linux/src-$ws ~/.cache/hoptrace-linux/out-$ws ~/.cache/hoptrace-linux/libc"
 rsync -az --delete --exclude .build --exclude .swiftpm \
-  -e "${SSH[*]}" "$pkg/" "$host:.cache/hoptrace-linux/src/"
+  -e "${SSH[*]}" "$pkg/" "$host:.cache/hoptrace-linux/src-$ws/"
 
 q() { printf '%q ' "$@"; }
 
 # Raspberry Pi 3/4 are ARMv8.0 (no LSE atomics), but the SDK's aarch64 libc.a
 # has mimalloc built with LSE. Link a musl libc.a built for plain ARMv8.0 instead.
 libc_mount=
-build_volume=hoptrace-linux-build
+build_volume=hoptrace-linux-build-$ws
 if [[ $sdk == aarch64-swift-linux-musl ]]; then
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")/linux" && pwd)
   sum=$(shasum -a 256 "$here/newdelete.c" "$here/build-libc-armv8.sh" | shasum -a 256 | cut -c1-12)
@@ -67,7 +69,7 @@ set -euo pipefail
 }
 BUILD
   # SwiftPM does not relink when only the mounted libc.a changes: one .build volume for each archive.
-  build_volume=hoptrace-linux-build-armv8-$sum
+  build_volume=hoptrace-linux-build-$ws-armv8-$sum
   libc_mount="-v \$HOME/$libc:/root/.swiftpm/swift-sdks/swift-6.3.3-RELEASE_static-linux-0.1.0.artifactbundle/swift-6.3.3-RELEASE_static-linux-0.1.0/swift-linux-musl/musl-1.2.5.sdk/aarch64/usr/lib/libc.a:ro"
 fi
 
@@ -76,14 +78,14 @@ set +e
 set -euo pipefail
 C=\$HOME/.cache/hoptrace-linux
 SDK_FILE=\$C/$(basename "$SDK_URL")
-rm -rf "\$C"/out/*
+rm -rf "\$C"/out-$ws/*
 if [ -n $(q "$sdk") ] && [ ! -f "\$SDK_FILE" ]; then
   curl -fsSL -o "\$SDK_FILE.part" $SDK_URL && mv "\$SDK_FILE.part" "\$SDK_FILE"
 fi
 set +e
 docker run --rm --network host \\
   -e HOPTRACE_NETWORK_TESTS=$(q "${HOPTRACE_NETWORK_TESTS:-}") \\
-  -v "\$C/src:/src" -v "\$C:/cache:ro" -v "\$C/out:/out" \\
+  -v "\$C/src-$ws:/src" -v "\$C:/cache:ro" -v "\$C/out-$ws:/out" \\
   -v $build_volume:/src/.build -v hoptrace-linux-swiftpm:/root/.swiftpm $libc_mount \\
   -w /src $IMAGE bash -c '
     set -uo pipefail
@@ -106,7 +108,7 @@ set -e
 if [[ $rc -eq 0 && -n $outdir && ${#products[@]} -gt 0 ]]; then
   mkdir -p "$outdir"
   for p in "${products[@]}"; do
-    scp -q -o BatchMode=yes -- "$host:.cache/hoptrace-linux/out/$p" "$outdir/"
+    scp -q -o BatchMode=yes -- "$host:.cache/hoptrace-linux/out-$ws/$p" "$outdir/"
     echo "$p: $(wc -c <"$outdir/$p") bytes, $(gzip -9 <"$outdir/$p" | wc -c) gzip -9"
   done
 fi
