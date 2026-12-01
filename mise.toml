@@ -27,3 +27,7 @@ run = "rm -rf /Applications/HopTrace.app && cp -R build/HopTrace.app /Applicatio
 [tasks.test-linux]
 description = "Run the core unit tests on Linux in Docker on $HOPTRACE_LINUX_HOST (see scripts/linux-swift.sh)"
 run = "scripts/linux-swift.sh test"
+
+[tasks.agents]
+description = "Build the Linux agents (x86_64, aarch64) into build/agents on $HOPTRACE_LINUX_HOST"
+run = "scripts/build-agents.sh"

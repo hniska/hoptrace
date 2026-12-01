@@ -95,7 +95,7 @@ func sha256OfFile(_ path: String) -> String? {
             return nil
         }
         if n == 0 { break }
-        hasher.update(buf[0..<n])
+        buf.withUnsafeBytes { hasher.update(UnsafeRawBufferPointer(rebasing: $0[0..<n])) }
     }
     return PortableSHA256.hex(hasher.finalize())
 }

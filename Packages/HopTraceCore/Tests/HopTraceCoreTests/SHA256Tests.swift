@@ -1,4 +1,8 @@
 import Testing
+#if canImport(CryptoKit)
+import CryptoKit
+import Foundation
+#endif
 @testable import HopTraceEngine
 
 @Suite struct SHA256Tests {
@@ -23,4 +27,37 @@ import Testing
         h.update(data[0..<63]); h.update(data[63..<64]); h.update(data[64...])
         #expect(PortableSHA256.hex(h.finalize()) == PortableSHA256.hash(data))
     }
+
+    /// Data in pieces of every size gives the same hash as one call (incomplete blocks between calls).
+    @Test func chunkedUpdatesMatchOneCall() {
+        var gen = SystemRandomNumberGenerator()
+        let data = (0..<5000).map { _ in UInt8.random(in: 0...255, using: &gen) }
+        let expected = PortableSHA256.hash(data)
+        for _ in 0..<20 {
+            var h = PortableSHA256()
+            var i = 0
+            while i < data.count {
+                let n = min(Int.random(in: 0...130, using: &gen), data.count - i)
+                h.update(data[i..<(i + n)])
+                i += n
+            }
+            #expect(PortableSHA256.hex(h.finalize()) == expected)
+        }
+        // Lengths around the padding limits (55, 56, 63, 64, 65 bytes).
+        for n in [55, 56, 63, 64, 65, 119, 120] {
+            var h = PortableSHA256()
+            for b in data.prefix(n) { h.update([b]) }
+            #expect(PortableSHA256.hex(h.finalize()) == PortableSHA256.hash(Array(data.prefix(n))))
+        }
+    }
+
+    #if canImport(CryptoKit)
+    @Test func matchesCryptoKitForAllShortLengths() {
+        let data = (0..<200).map { UInt8(truncatingIfNeeded: $0 &* 37 &+ 11) }
+        for n in 0...200 {
+            let ref = CryptoKit.SHA256.hash(data: Data(data.prefix(n))).map { String(format: "%02x", $0) }.joined()
+            #expect(PortableSHA256.hash(Array(data.prefix(n))) == ref, "length \(n)")
+        }
+    }
+    #endif
 }

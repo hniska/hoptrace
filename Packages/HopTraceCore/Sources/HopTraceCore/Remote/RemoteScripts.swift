@@ -117,6 +117,37 @@ enum RemoteScripts {
             if alive "$pid" "\#(runID)"; then kill -KILL "$pid" 2>/dev/null; res=killed; sleep 0.2; fi
           fi
         fi
+        # No agent.pid yet (the agent starts slowly) or a second process: find the
+        # processes by the run id in the command line. Read a snapshot with shell
+        # built-ins only, so that this script does not find itself.
+        others=""
+        if [ -d /proc/self ]; then
+          for c in /proc/[0-9]*/cmdline; do
+            p=${c#/proc/}; p=${p%/cmdline}
+            [ "$p" = "$$" ] && continue
+            case "$(tr '\0' ' ' < "$c" 2>/dev/null)" in *"--run-id \#(runID) "*) others="$others $p";; esac
+          done
+        else
+          snap=$(ps -axo pid=,command= 2>/dev/null)
+          while read -r p c; do
+            [ "$p" = "$$" ] && continue
+            case "$c " in *"--run-id \#(runID) "*) others="$others $p";; esac
+          done <<EOF
+        $snap
+        EOF
+        fi
+        if [ -n "$others" ]; then
+          kill -TERM $others 2>/dev/null
+          [ "$res" = killed ] || res=terminated
+          i=0
+          while [ "$i" -lt 10 ]; do
+            left=""
+            for p in $others; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+            [ -z "$left" ] && break
+            sleep 0.2; i=$((i + 1))
+          done
+          if [ -n "$left" ]; then kill -KILL $left 2>/dev/null; res=killed; fi
+        fi
         rm -rf "$d"
         if [ -e "$d" ]; then echo "removed=0"; else echo "removed=1"; fi
         echo "process=$res"
@@ -136,7 +167,10 @@ enum RemoteScripts {
             fi
             pid=""
             if [ -f "$d/agent.pid" ]; then pid=$(cat "$d/agent.pid" 2>/dev/null); fi
-            if [ -n "$exp" ] && [ "$exp" -lt "$now" ] && ! alive "$pid" "$d"; then
+            # Remove when no agent lives there and: the run expired, or the agent started
+            # (pid file) and stopped (a broken run). A dir without both files can be a
+            # run that is starting now: keep it.
+            if ! alive "$pid" "$d" && { [ -n "$pid" ] || { [ -n "$exp" ] && [ "$exp" -lt "$now" ]; }; }; then
               rm -rf "$d"
               echo "removedDir=$d"
             else

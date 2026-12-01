@@ -18,6 +18,7 @@ let package = Package(
         // Remote trace agent. Depends only on the engine, so Linux builds stay free of ICU.
         .executableTarget(name: "hoptrace-agent", dependencies: ["HopTraceEngine"]),
         .executableTarget(name: "hoptrace-cli", dependencies: ["HopTraceCore"]),
-        .testTarget(name: "HopTraceCoreTests", dependencies: ["HopTraceCore", "HopTraceEngine"]),
+        // hoptrace-agent: the remote-run tests upload the real agent (built for this Mac).
+        .testTarget(name: "HopTraceCoreTests", dependencies: ["HopTraceCore", "HopTraceEngine", "hoptrace-agent"]),
     ]
 )

@@ -2,8 +2,12 @@ import Foundation
 import HopTraceCore
 
 // Usage: hoptrace-cli <host> [rounds] [icmp|udp] [interval]
+//        hoptrace-cli remote <ssh-host> <target> [seconds] [icmp|udp] [interval]  (see Remote.swift)
 // Prints an mtr-style hop table after the rounds. Useful to check the engine without the app.
 let args = CommandLine.arguments
+#if os(macOS)
+if args.count >= 2, args[1] == "remote" { await runRemote(Array(args.dropFirst(2))) }
+#endif
 guard args.count >= 2 else {
     print("usage: hoptrace-cli <host> [rounds=10] [icmp|udp] [interval=1.0]")
     exit(2)

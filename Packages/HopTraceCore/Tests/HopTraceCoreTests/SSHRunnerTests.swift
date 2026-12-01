@@ -379,6 +379,32 @@ func pidAlive(_ pid: Int32) -> Bool {
         agent.terminate()
     }
 
+    /// The agent can be slow to start (hash of a 12 MB binary on a Raspberry Pi 3). A cleanup
+    /// before it wrote agent.pid must still stop it: it finds the process by the run id.
+    @Test func cleanupKillsAgentThatHasNoPidFileYet() async throws {
+        let f = try SSHFixture()
+        let r = f.runner()
+        let id = "run\(UUID().uuidString.prefix(8))"
+        let slow = "#!/bin/sh\nsleep 5\n" + SSHFixture.agentScript().dropFirst("#!/bin/sh\n".count)
+        let dir = try await f.install(r, runID: id, script: slow)
+        let agent = try r.start(host: "ok.test", dir: dir, runID: id, lease: 60, maxDuration: 600)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!FileManager.default.fileExists(atPath: dir + "/agent.pid"))
+        let report = try await r.cleanup(host: "ok.test", dir: dir, runID: id)
+        #expect(report.process == .terminated || report.process == .killed, "\(report)")
+        #expect(report.directoryRemoved)
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-axo", "command="]
+        let out = Pipe()
+        ps.standardOutput = out
+        try ps.run()
+        let list = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        ps.waitUntilExit()
+        #expect(!list.contains("--run-id \(id)"), "a process with the run id is still alive")
+        agent.terminate()
+    }
+
     @Test func cleanupDoesNotKillReusedPid() async throws {
         let f = try SSHFixture()
         let r = f.runner()
@@ -423,6 +449,8 @@ func pidAlive(_ pid: Int32) -> Bool {
         let expiredDead = try make("hoptrace-expd01", expires: now - 100, pid: "999999\n")
         let expiredNoPid = try make("hoptrace-expd02", expires: now - 100)
         let fresh = try make("hoptrace-fresh1", expires: now + 1000)
+        // Not expired, but the agent started (pid file) and is dead: a broken run.
+        let freshDead = try make("hoptrace-frdead", expires: now + 1000, pid: "999999\n")
         let noJSON = try make("hoptrace-nojson", expires: nil)
         let other = try make("other-dir", expires: now - 100)
         // Expired but live: a process whose command line holds the dir path.
@@ -435,7 +463,7 @@ func pidAlive(_ pid: Int32) -> Bool {
         try "\(sleeper.processIdentifier)\n".write(toFile: live + "/agent.pid", atomically: true, encoding: .utf8)
 
         let report = try await r.sweep(host: "ok.test", baseDirs: [f.base])
-        #expect(Set(report.removed) == [expiredDead, expiredNoPid])
+        #expect(Set(report.removed) == [expiredDead, expiredNoPid, freshDead])
         #expect(report.kept == 3)
         for d in [expiredDead, expiredNoPid] { #expect(!fm.fileExists(atPath: d)) }
         for d in [fresh, noJSON, other, live] { #expect(fm.fileExists(atPath: d)) }
@@ -482,6 +510,23 @@ func pidAlive(_ pid: Int32) -> Bool {
             _ = await agent.waitForExit()
             let sw = try await r.sweep(host: host)
             print("REAL \(host): sweep \(sw)")
+
+            // A slow agent: cleanup before agent.pid exists must find it by the run id (/proc on Linux).
+            let slowID = "run\(UUID().uuidString.prefix(8))"
+            let slow = "#!/bin/sh\nsleep 20\n" + SSHFixture.agentScript().dropFirst("#!/bin/sh\n".count)
+            let slowDir = try await r.prepare(host: host, baseDir: try #require(info.baseDir))
+            let slowGz = try SSHFixture.gzip(slow)
+            try await r.upload(host: host, dir: slowDir, gzipData: slowGz)
+            try await r.finalize(host: host, dir: slowDir, size: slowGz.count, sha256: SSHFixture.sha(slow),
+                                 runID: slowID, owner: "hoptrace-test", ttlSeconds: 600)
+            let slowAgent = try r.start(host: host, dir: slowDir, runID: slowID, lease: 30, maxDuration: 120)
+            try await Task.sleep(for: .seconds(2))
+            let slowReport = try await r.cleanup(host: host, dir: slowDir, runID: slowID)
+            print("REAL \(host): cleanup of a slow agent \(slowReport)")
+            #expect(slowReport.process == .terminated || slowReport.process == .killed, "\(host)")
+            let left = try await r.runScript(host: host, script: "ps -eo args 2>/dev/null | grep -c \"[-]-run-id \(slowID) \"")
+            #expect(left.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "0", "\(host): \(left.stdout)")
+            slowAgent.terminate()
             _ = f
         }
     }
