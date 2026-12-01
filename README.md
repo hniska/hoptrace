@@ -35,6 +35,12 @@ It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-m
   ICMP/UDP control in the toolbar, or in the target menu in the sidebar. The data stays
   when you change the protocol.
 - SQLite database with all rounds and route changes.
+- **Alerts**: rules for average latency, packet loss, MOS, route change, and destination down.
+  An alert triggers once when the condition starts. It clears when the condition ends.
+  The app sends a macOS notification (with an optional sound) and writes the event to the
+  alert log (menu File > Show Alerts, or Shift-Command-A). A bell shows in the sidebar for
+  a target with an active alert. Edit the rules in Settings > Alerts. A target can opt out
+  in its Edit dialog. Use "Send Test Notification" to check that notifications work.
 - IPv4 and IPv6.
 
 ## Requirements

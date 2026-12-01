@@ -19,6 +19,8 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
     public var flowSum: UInt16
     /// Hops (responder addresses) that have their own timeline graph.
     public var timelineHops: [String]
+    /// Opt-out of the global alert rules for this target.
+    public var alertsMuted = false
 
     public init(id: UUID = UUID(), host: String, label: String = "", interval: Double = 2.5,
                 proto: ProbeProtocol = .icmp, udpPort: UInt16 = 33434, family: AddressFamily = .auto,
@@ -40,7 +42,7 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, host, label, interval, proto, udpPort, family, payloadLength, paused, icmpIdentifier, flowSum, timelineHops
+        case id, host, label, interval, proto, udpPort, family, payloadLength, paused, icmpIdentifier, flowSum, timelineHops, alertsMuted
     }
 
     /// Decodes configurations of older app versions too: missing keys get default values.
@@ -59,6 +61,7 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
         icmpIdentifier = try c.decodeIfPresent(UInt16.self, forKey: .icmpIdentifier) ?? d.icmpIdentifier
         flowSum = try c.decodeIfPresent(UInt16.self, forKey: .flowSum) ?? d.flowSum
         timelineHops = try c.decodeIfPresent([String].self, forKey: .timelineHops) ?? []
+        alertsMuted = try c.decodeIfPresent(Bool.self, forKey: .alertsMuted) ?? false
     }
 
     public var displayName: String { label.isEmpty ? host : label }

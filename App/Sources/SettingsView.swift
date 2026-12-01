@@ -101,12 +101,13 @@ struct SettingsView: View {
                     Stepper("\(Int(model.settings.jitterWarnMs)) ms", value: $model.settings.jitterWarnMs, in: 1...500)
                 }
             }
+            AlertSettingsSection()
             Section {
                 Button("Restore Defaults") { model.settings = AppSettings() }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 720)
+        .frame(width: 640, height: 780)
         .task {
             while !Task.isCancelled {
                 dbSize = model.store?.fileSize() ?? 0

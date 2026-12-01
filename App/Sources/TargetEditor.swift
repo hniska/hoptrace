@@ -44,6 +44,9 @@ struct TargetEditor: View {
                         .disabled(config.proto == .udp)
                         .help("ICMP payload size. UDP uses the length to identify probes.")
                 }
+                Section("Alerts") {
+                    Toggle("Send alerts for this target", isOn: Binding(get: { !config.alertsMuted }, set: { config.alertsMuted = !$0 }))
+                }
             }
             .formStyle(.grouped)
             HStack {

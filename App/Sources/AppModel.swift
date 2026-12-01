@@ -27,6 +27,10 @@ struct AppSettings: Codable, Equatable {
     var storeHistory = true
     /// Days of data in the database.
     var storeDays: Int = 30
+    // MARK: Alerts
+    var alertsEnabled = true
+    var alertSound = true
+    var alertRules: [AlertRule] = AlertRule.defaults
 
     init() {}
 
@@ -34,6 +38,7 @@ struct AppSettings: Codable, Equatable {
         case retentionHours, timeout, pacingMs, maxHops, sharedHopBudget, sharedHopBurst, routeConfirmRounds
         case goodMs, warnMs, lossWarnPct, latencyWarnP95Ms, jitterWarnMs, defaultInterval
         case defaultProto, defaultUdpPort, storeHistory, storeDays
+        case alertsEnabled, alertSound, alertRules
     }
 
     /// Settings of older app versions decode too: missing keys keep the default value.
@@ -48,6 +53,7 @@ struct AppSettings: Codable, Equatable {
         v(.lossWarnPct, &lossWarnPct); v(.latencyWarnP95Ms, &latencyWarnP95Ms); v(.jitterWarnMs, &jitterWarnMs)
         v(.defaultInterval, &defaultInterval); v(.defaultProto, &defaultProto); v(.defaultUdpPort, &defaultUdpPort)
         v(.storeHistory, &storeHistory); v(.storeDays, &storeDays)
+        v(.alertsEnabled, &alertsEnabled); v(.alertSound, &alertSound); v(.alertRules, &alertRules)
     }
 
     /// Configuration of a new target.
@@ -106,6 +112,8 @@ final class AppModel {
         }
     }
     let names = NameCache()
+    /// Evaluates alert rules and keeps the alert log.
+    let alerts = AlertMonitor()
     /// Error of the history database (nil when it works or is off).
     private(set) var storeError: String?
 
@@ -131,6 +139,7 @@ final class AppModel {
             settings = AppSettings()
         }
         budget.configure(rate: settings.sharedHopBudget, burst: settings.sharedHopBurst)
+        alerts.configure(settings)
         if settings.storeHistory { openStore() }
 
         if let data = UserDefaults.standard.data(forKey: Self.targetsKey),
@@ -219,6 +228,7 @@ final class AppModel {
             || t.config.interval != config.interval || t.config.payloadLength != config.payloadLength
             || t.config.paused != config.paused
         guard probeChanged else {
+            if t.config.alertsMuted != config.alertsMuted { alerts.reset(target: config.id) }
             t.config = config   // for example timeline hops or label
             saveTargets()
             return
@@ -237,6 +247,7 @@ final class AppModel {
     func remove(_ id: UUID) {
         guard let i = targets.firstIndex(where: { $0.id == id }) else { return }
         targets[i].stop()
+        alerts.reset(target: id)
         dispatcher.release(flow: id)
         targets.remove(at: i)
         store?.delete(target: id)
@@ -280,6 +291,7 @@ final class AppModel {
 
     private func attach(_ config: TargetConfig) {
         let t = TargetModel(config: config, retention: settings.retentionHours * 3600, store: store)
+        t.alerts = alerts
         targets.append(t)
         // Load the recent data from the database first, so the route IDs continue.
         Task {
@@ -317,6 +329,7 @@ final class AppModel {
             for t in targets { t.store = store }
         }
         budget.configure(rate: settings.sharedHopBudget, burst: settings.sharedHopBurst)
+        alerts.configure(settings)
         for t in targets {
             t.retention = settings.retentionHours * 3600
             t.thresholds = settings.thresholds

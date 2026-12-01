@@ -35,6 +35,7 @@ final class TargetModel: Identifiable {
     @ObservationIgnored private var maxRouteID = 0
     /// Database for long-term data (nil when storage is off).
     @ObservationIgnored var store: HistoryStore?
+    @ObservationIgnored weak var alerts: AlertMonitor?
 
     var retention: TimeInterval {
         get { history.retention }
@@ -105,6 +106,7 @@ final class TargetModel: Identifiable {
         routeMap.removeAll()
         routeChanges.removeAll()
         sparkline.removeAll()
+        alerts?.reset(target: id)
         lastRTT = nil
         status = .unknown
         revision += 1
@@ -140,6 +142,7 @@ final class TargetModel: Identifiable {
             history.append(c)
             store?.append(c, target: id)
             routeChanges = history.routeChanges
+            alerts?.process(c, target: self)
         case .round(var r):
             r.routeID = globalRouteID(for: r)
             history.append(r)
@@ -154,6 +157,7 @@ final class TargetModel: Identifiable {
             let sent = recent.filter { $0.destination.status == .answered || $0.destination.status == .lost }
             recentLossPct = sent.isEmpty ? 0 : Double(sent.filter { $0.destination.status == .lost }.count) / Double(sent.count) * 100
             revision += 1
+            alerts?.process(r, target: self)
         }
     }
 }
