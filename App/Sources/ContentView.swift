@@ -10,7 +10,9 @@ struct ContentView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 400)
         } detail: {
-            if let t = model.selectedTarget {
+            if model.showsSummary {
+                SummaryView()
+            } else if let t = model.selectedTarget {
                 TargetDetailView(target: t)
                     .id(t.id)
             } else {
@@ -50,6 +52,8 @@ struct SidebarView: View {
     var body: some View {
         @Bindable var model = model
         List(selection: $model.selection) {
+            Label("Summary", systemImage: "list.bullet.rectangle")
+                .tag(AppModel.summaryID)
             Section("Targets") {
                 ForEach(model.targets) { t in
                     TargetRowView(target: t)
@@ -78,6 +82,7 @@ struct SidebarView: View {
 
 struct TargetRowView: View {
     let target: TargetModel
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         HStack(spacing: 8) {
@@ -101,6 +106,10 @@ struct TargetRowView: View {
                 .lineLimit(1)
             }
             Spacer(minLength: 4)
+            if model.alerts.hasActiveAlert(target.id) {
+                Image(systemName: "bell.badge.fill").foregroundStyle(.red)
+                    .help(model.alerts.activeTitles(target.id).joined(separator: "\n"))
+            }
             Sparkline(values: target.sparkline)
                 .frame(width: 48, height: 18)
             VStack(alignment: .trailing, spacing: 1) {

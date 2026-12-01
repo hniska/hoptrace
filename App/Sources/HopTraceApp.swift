@@ -15,11 +15,18 @@ struct HopTraceApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(after: .newItem) {
+                AlertsMenuButton()
                 Button("New Target…") { model.showAddSheet = true }
                     .keyboardShortcut("n")
             }
             ExportCommands()
         }
+
+        Window("Alerts", id: "alerts") {
+            AlertsView()
+                .environment(model)
+        }
+        .defaultSize(width: 860, height: 420)
 
         Settings {
             SettingsView()
@@ -75,5 +82,14 @@ struct MenuBarContent: View {
     private func openMain() {
         openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+struct AlertsMenuButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Show Alerts") { openWindow(id: "alerts") }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
     }
 }

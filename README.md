@@ -13,6 +13,13 @@ It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-m
 - Continuous traceroute to many targets at the same time (interval 0.2 s to 60 s).
 - Hop table: Avg, Min, Max, current, p95, jitter, loss %, sent, and a latency graph for each hop.
 - Reverse DNS names for each hop.
+- **Summary view**: select "Summary" at the top of the sidebar to see all targets in one table.
+  Columns: name, host and IP, protocol, current RTT, avg, min, max, jitter, loss %, MOS, hops,
+  route changes, last route change, and a small graph. Click a column title to sort.
+  Pick a time range in the toolbar. The range cannot be longer than the memory retention
+  (see Settings). The Summary view uses data in memory only.
+  Double-click a row to open that target. The context menu has Pause/Resume and Clear Data.
+  Below the table, one latency timeline for each target shares the same time axis.
 - Timeline graphs: one for the destination, and one for each hop that you add.
   Double-click a hop in the table (or use its context menu) to add or remove its graph.
   The graph follows the router by its address, also when the route changes.
@@ -23,6 +30,12 @@ It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-m
 - **Go back in time**: use the arrows above the timelines, or click the time range and
   select a date. "Go Live" shows the newest data again. Windows older than the data in
   memory come from the database.
+- **Timeline comments**: right-click a timeline graph and choose "Add Comment Here...".
+  The comment shows as a purple marker on all graphs of the target. Point at the marker to
+  read the text. Click the marker to edit or delete the comment. The "Comments" button shows
+  the list of comments. Click a comment to go to its time. Comments are in
+  `~/Library/Application Support/HopTrace/comments.json`, not in the database. They stay
+  when you clear the data. HopTrace deletes them when you remove the target.
 - Route-change detection. The table splits the statistics per route, so one hop never mixes
   two routers. The "Route changes" button shows the old and new path side by side.
 - Problem attribution. Loss at a hop is important only when it continues to all later hops.
@@ -39,6 +52,12 @@ It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-m
   ICMP/UDP control in the toolbar, or in the target menu in the sidebar. The data stays
   when you change the protocol.
 - SQLite database with all rounds and route changes.
+- **Alerts**: rules for average latency, packet loss, MOS, route change, and destination down.
+  An alert triggers once when the condition starts. It clears when the condition ends.
+  The app sends a macOS notification (with an optional sound) and writes the event to the
+  alert log (menu File > Show Alerts, or Shift-Command-A). A bell shows in the sidebar for
+  a target with an active alert. Edit the rules in Settings > Alerts. A target can opt out
+  in its Edit dialog. Use "Send Test Notification" to check that notifications work.
 - IPv4 and IPv6.
 
 ## Requirements
