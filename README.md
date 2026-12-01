@@ -13,6 +13,13 @@ It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-m
 - Continuous traceroute to many targets at the same time (interval 0.2 s to 60 s).
 - Hop table: Avg, Min, Max, current, p95, jitter, loss %, sent, and a latency graph for each hop.
 - Reverse DNS names for each hop.
+- **Summary view**: select "Summary" at the top of the sidebar to see all targets in one table.
+  Columns: name, host and IP, protocol, current RTT, avg, min, max, jitter, loss %, MOS, hops,
+  route changes, last route change, and a small graph. Click a column title to sort.
+  Pick a time range in the toolbar. The range cannot be longer than the memory retention
+  (see Settings). The Summary view uses data in memory only.
+  Double-click a row to open that target. The context menu has Pause/Resume and Clear Data.
+  Below the table, one latency timeline for each target shares the same time axis.
 - Timeline graphs: one for the destination, and one for each hop that you add.
   Double-click a hop in the table (or use its context menu) to add or remove its graph.
   The graph follows the router by its address, also when the route changes.
