@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HopTraceCore
+@testable import HopTraceEngine
 
 @Suite struct SummaryTests {
     private let start = Date(timeIntervalSince1970: 1_000_000)

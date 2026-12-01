@@ -1,4 +1,8 @@
+#if os(Linux)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Traces one target continuously: one round (one probe per TTL) every interval.
 public actor TraceSession {
@@ -59,11 +63,16 @@ public actor TraceSession {
             if address == nil { try? await Task.sleep(for: .seconds(5)) }
             lastResolve = clock.now
         }
+        let serialRounds = prober.sendsOneAtATime(config.proto)
         var next = clock.now
         while !Task.isCancelled {
             let idx = roundIndex
             roundIndex += 1
-            Task { _ = await self.runRound(index: idx, at: Date()) }
+            if serialRounds {
+                _ = await runRound(index: idx, at: Date())
+            } else {
+                Task { _ = await self.runRound(index: idx, at: Date()) }
+            }
             next = next.advanced(by: .milliseconds(Int(max(0.2, config.interval) * 1000)))
             if next < clock.now { next = clock.now }
             try? await Task.sleep(until: next, clock: clock)

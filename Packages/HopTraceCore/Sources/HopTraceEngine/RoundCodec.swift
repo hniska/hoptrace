@@ -1,4 +1,8 @@
+#if os(Linux)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Compact binary encoding of rounds and route changes for the history database.
 ///

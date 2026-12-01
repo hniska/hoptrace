@@ -1,4 +1,8 @@
+#if os(Linux)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// Detects path changes. A route is the list of responders per TTL (nil = no answer).
 /// A missing answer never makes a route different; a different responder at a TTL, or a

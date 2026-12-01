@@ -1,4 +1,8 @@
+#if os(Linux)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// User configuration of one monitored target. Stored as JSON.
 public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
@@ -148,6 +152,15 @@ public struct RouteChange: Sendable, Identifiable {
     public var oldHops: [IPAddr?]
     public var newHops: [IPAddr?]
     public var multipath: Bool
+
+    public init(time: Date, oldRouteID: Int, newRouteID: Int, oldHops: [IPAddr?], newHops: [IPAddr?], multipath: Bool) {
+        self.time = time
+        self.oldRouteID = oldRouteID
+        self.newRouteID = newRouteID
+        self.oldHops = oldHops
+        self.newHops = newHops
+        self.multipath = multipath
+    }
 }
 
 public enum SessionEvent: Sendable {

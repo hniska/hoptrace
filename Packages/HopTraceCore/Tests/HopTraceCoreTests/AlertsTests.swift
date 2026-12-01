@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HopTraceCore
+@testable import HopTraceEngine
 
 @Suite struct AlertsTests {
     /// Round with a destination RTT (nil = lost).

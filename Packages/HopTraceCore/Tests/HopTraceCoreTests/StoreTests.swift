@@ -1,6 +1,8 @@
+#if canImport(SQLite3)
 import Foundation
 import Testing
 @testable import HopTraceCore
+@testable import HopTraceEngine
 
 @Suite struct RoundCodecTests {
     @Test func roundTrip() throws {
@@ -122,3 +124,4 @@ import Testing
         #expect(back.icmpIdentifier == 5)
     }
 }
+#endif

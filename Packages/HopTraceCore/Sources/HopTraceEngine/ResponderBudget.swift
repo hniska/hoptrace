@@ -1,4 +1,8 @@
+#if os(Linux)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 import Synchronization
 
 /// Token bucket per intermediate router, shared by all targets.

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HopTraceCore
+@testable import HopTraceEngine
 
 @Suite struct CSVExportTests {
     @Test func escaping() {

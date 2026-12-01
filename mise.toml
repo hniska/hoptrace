@@ -23,3 +23,7 @@ run = "open build/HopTrace.app"
 description = "Copy the app to /Applications"
 depends = ["build"]
 run = "rm -rf /Applications/HopTrace.app && cp -R build/HopTrace.app /Applications/"
+
+[tasks.test-linux]
+description = "Run the core unit tests on Linux in Docker on $HOPTRACE_LINUX_HOST (see scripts/linux-swift.sh)"
+run = "scripts/linux-swift.sh test"

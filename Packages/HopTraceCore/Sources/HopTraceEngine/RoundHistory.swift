@@ -1,4 +1,8 @@
+#if os(Linux)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 /// In-memory history of one target. Old rounds are dropped after `retention`.
 /// `HistoryStore` keeps the long-term data on disk.

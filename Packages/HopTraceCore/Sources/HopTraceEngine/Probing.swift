@@ -1,4 +1,8 @@
+#if os(Linux)
+import FoundationEssentials
+#else
 import Foundation
+#endif
 
 public enum ProbeProtocol: String, Codable, Sendable, CaseIterable {
     case icmp
@@ -60,8 +64,12 @@ public protocol Prober: Sendable {
     func probe(_ request: ProbeRequest) async -> ProbeOutcome
     /// Frees resources of a flow (for example the UDP socket of a removed target).
     func release(flow: UUID)
+    /// True when the prober sends only one probe at a time for this protocol
+    /// (Linux UDP without root). Then a round must end before the next round starts.
+    func sendsOneAtATime(_ proto: ProbeProtocol) -> Bool
 }
 
 public extension Prober {
     func release(flow: UUID) {}
+    func sendsOneAtATime(_ proto: ProbeProtocol) -> Bool { false }
 }

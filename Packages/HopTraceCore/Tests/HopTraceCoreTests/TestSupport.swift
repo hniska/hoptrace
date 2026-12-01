@@ -1,5 +1,6 @@
 import Foundation
 @testable import HopTraceCore
+@testable import HopTraceEngine
 
 func ip(_ s: String) -> IPAddr { IPAddr(s)! }
 
@@ -34,8 +35,18 @@ final class SimulatedNetwork: Prober, @unchecked Sendable {
     private var _silent: Set<IPAddr> = []
     private var _probes: [ProbeRequest] = []
     private var _sendFailure: String?
+    private var _activeRounds: [Int: Int] = [:]
+    private var _maxActiveRounds = 0
+    /// Simulates a prober that sends one probe at a time (Linux UDP without root).
+    var oneAtATime = false
+    /// Time for each probe.
+    var delay: Duration = .zero
 
     init(path: [String]) { _path = path.map(ip) }
+
+    func sendsOneAtATime(_ proto: ProbeProtocol) -> Bool { oneAtATime }
+    /// The largest number of rounds that had probes in flight at the same time.
+    var maxActiveRounds: Int { lock.withLock { _maxActiveRounds } }
 
     var path: [IPAddr] {
         get { lock.withLock { _path } }
@@ -55,8 +66,17 @@ final class SimulatedNetwork: Prober, @unchecked Sendable {
     func probe(_ r: ProbeRequest) async -> ProbeOutcome {
         let (path, silent, failure) = lock.withLock { () -> ([IPAddr], Set<IPAddr>, String?) in
             _probes.append(r)
+            _activeRounds[r.round, default: 0] += 1
+            _maxActiveRounds = max(_maxActiveRounds, _activeRounds.count)
             return (_path, _silent, _sendFailure)
         }
+        defer {
+            lock.withLock {
+                _activeRounds[r.round]! -= 1
+                if _activeRounds[r.round] == 0 { _activeRounds[r.round] = nil }
+            }
+        }
+        if delay > .zero { try? await Task.sleep(for: delay) }
         if let failure { return .failed(failure) }
         let hopIndex = min(r.ttl, path.count) - 1
         let responder = path[hopIndex]

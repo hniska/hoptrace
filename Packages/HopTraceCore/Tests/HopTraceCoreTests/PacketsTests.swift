@@ -1,5 +1,6 @@
 import Testing
 @testable import HopTraceCore
+@testable import HopTraceEngine
 
 private func hex(_ s: String) -> [UInt8] {
     var out: [UInt8] = []

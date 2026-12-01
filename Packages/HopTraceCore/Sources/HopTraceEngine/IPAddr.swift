@@ -1,4 +1,10 @@
+#if canImport(Darwin)
 import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// An IPv4 or IPv6 address. Small, hashable and sendable.
 public enum IPAddr: Hashable, Sendable, Comparable, CustomStringConvertible {
@@ -50,8 +56,7 @@ public enum IPAddr: Hashable, Sendable, Comparable, CustomStringConvertible {
     }
 
     public init(in6: in6_addr) {
-        let t = in6.__u6_addr.__u6_addr8
-        self.init(bytes: [t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7, t.8, t.9, t.10, t.11, t.12, t.13, t.14, t.15])
+        self.init(bytes: withUnsafeBytes(of: in6) { Array($0) })
     }
 
     public var bytes: [UInt8] {

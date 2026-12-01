@@ -1,3 +1,4 @@
+#if canImport(SQLite3)
 import Foundation
 import SQLite3
 
@@ -347,3 +348,4 @@ public final class HistoryStore: @unchecked Sendable {
         return Data(bytes: p, count: n)
     }
 }
+#endif

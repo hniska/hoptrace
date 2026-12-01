@@ -1,3 +1,4 @@
+#if canImport(Darwin)
 import Darwin
 import Foundation
 import Synchronization
@@ -361,3 +362,4 @@ public final class ProbeDispatcher: Prober, @unchecked Sendable {
     private func nanosToTicks(_ ns: UInt64) -> UInt64 { ns * UInt64(timebase.denom) / UInt64(timebase.numer) }
     private func ticksToNanos(_ t: UInt64) -> UInt64 { t * UInt64(timebase.numer) / UInt64(timebase.denom) }
 }
+#endif
