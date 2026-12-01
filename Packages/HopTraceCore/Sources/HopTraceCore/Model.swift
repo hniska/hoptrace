@@ -1,0 +1,131 @@
+import Foundation
+
+/// User configuration of one monitored target. Stored as JSON (only the configuration
+/// is kept between launches; measurements live in memory only).
+public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
+    public enum AddressFamily: String, Codable, Sendable, CaseIterable {
+        case auto, v4, v6
+    }
+
+    public var id: UUID
+    public var host: String
+    public var label: String
+    public var interval: Double          // seconds
+    public var proto: ProbeProtocol
+    public var udpPort: UInt16
+    public var family: AddressFamily
+    public var payloadLength: Int
+    public var paused: Bool
+    public var icmpIdentifier: UInt16
+    public var flowSum: UInt16
+
+    public init(id: UUID = UUID(), host: String, label: String = "", interval: Double = 2.5,
+                proto: ProbeProtocol = .icmp, udpPort: UInt16 = 33434, family: AddressFamily = .auto,
+                payloadLength: Int = 32, paused: Bool = false,
+                icmpIdentifier: UInt16 = UInt16.random(in: 1...UInt16.max),
+                flowSum: UInt16 = UInt16.random(in: 1...0xfffe)) {
+        self.id = id
+        self.host = host
+        self.label = label
+        self.interval = interval
+        self.proto = proto
+        self.udpPort = udpPort
+        self.family = family
+        self.payloadLength = payloadLength
+        self.paused = paused
+        self.icmpIdentifier = icmpIdentifier
+        self.flowSum = flowSum
+    }
+
+    public var displayName: String { label.isEmpty ? host : label }
+
+    public var flow: ProbeFlow {
+        ProbeFlow(id: id, proto: proto, icmpIdentifier: icmpIdentifier, flowSum: flowSum, udpPort: udpPort)
+    }
+}
+
+/// Engine settings shared by all targets.
+public struct EngineSettings: Sendable, Equatable {
+    public var timeout: Double = 3.0               // seconds
+    public var maxHops: Int = 30
+    /// Spread the probes of one round over this time (ms) instead of sending a burst.
+    public var pacingMs: Double = 60
+    /// Probes per second that one intermediate router may get from us (all targets together).
+    /// 0 = no limit. Many routers answer only ~1 ICMP error per second.
+    public var sharedHopBudget: Double = 1.0
+    public var sharedHopBurst: Double = 6
+    /// Rounds that must show a new path before it counts as a route change.
+    public var routeConfirmRounds: Int = 3
+    /// After this many rounds without a destination reply the destination counts as silent.
+    public var silentAfterRounds: Int = 10
+    /// A silent destination is searched for again after this time (seconds).
+    public var rediscoverySeconds: Double = 60
+
+    public init() {}
+}
+
+public enum HopStatus: UInt8, Sendable, Hashable {
+    case answered
+    case lost
+    case notProbed
+    case failed
+}
+
+public struct HopResult: Sendable, Hashable {
+    public var status: HopStatus
+    public var responder: IPAddr?
+    /// Round-trip time in ms when answered.
+    public var rtt: Float?
+    public var unreachable: Bool
+
+    public init(status: HopStatus, responder: IPAddr? = nil, rtt: Float? = nil, unreachable: Bool = false) {
+        self.status = status
+        self.responder = responder
+        self.rtt = rtt
+        self.unreachable = unreachable
+    }
+
+    public static let lost = HopResult(status: .lost)
+    public static let notProbed = HopResult(status: .notProbed)
+}
+
+/// One probe round: one probe per TTL to one target.
+public struct RoundRecord: Sendable {
+    public var index: Int
+    public var time: Date
+    /// Index = TTL - 1. Ends at the destination when it answered.
+    public var hops: [HopResult]
+    /// Destination result. `.lost` when the destination did not answer.
+    public var destination: HopResult
+    /// TTL at which the destination answered.
+    public var destinationTTL: Int?
+    public var routeID: Int
+    public var target: IPAddr
+
+    public init(index: Int, time: Date, hops: [HopResult], destination: HopResult, destinationTTL: Int?, routeID: Int, target: IPAddr) {
+        self.index = index
+        self.time = time
+        self.hops = hops
+        self.destination = destination
+        self.destinationTTL = destinationTTL
+        self.routeID = routeID
+        self.target = target
+    }
+}
+
+public struct RouteChange: Sendable, Identifiable {
+    public var id: Int { newRouteID }
+    public var time: Date
+    public var oldRouteID: Int
+    public var newRouteID: Int
+    public var oldHops: [IPAddr?]
+    public var newHops: [IPAddr?]
+    public var multipath: Bool
+}
+
+public enum SessionEvent: Sendable {
+    case resolved(IPAddr)
+    case resolveFailed(String)
+    case round(RoundRecord)
+    case routeChange(RouteChange)
+}
