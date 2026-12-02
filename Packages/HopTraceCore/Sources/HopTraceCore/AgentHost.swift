@@ -93,8 +93,11 @@ public final class TargetRecorder {
     }
 
     /// A new session starts. Its route IDs start again at 1.
+    /// A new session starts. Its route IDs start at 1 again, and an earlier send error does
+    /// not apply.
     func beginSession() {
         routeMap.removeAll()
+        if state.sendError != nil { state.sendError = nil }
     }
 
     /// The session stopped.
@@ -166,6 +169,9 @@ public protocol TraceDriver: AnyObject {
     /// Frees the resources of a target (for example its UDP socket).
     func release(_ id: UUID)
     func update(settings: EngineSettings)
+    /// The driver started new sessions for these targets by itself (for example a remote
+    /// run after a disconnect). The host then resets the session state of the targets.
+    var onSessionsRestarted: (@MainActor ([UUID]) -> Void)? { get set }
 }
 
 /// Runs the sessions on this Mac with `TraceSession`.
@@ -174,6 +180,9 @@ public final class LocalTraceDriver: TraceDriver {
     private let prober: Prober
     private let budget: ResponderBudget
     private var sessions: [UUID: TraceSession] = [:]
+
+    /// Not used: local sessions do not start again by themselves.
+    public var onSessionsRestarted: (@MainActor ([UUID]) -> Void)?
 
     public init(prober: Prober, budget: ResponderBudget) {
         self.prober = prober
@@ -223,6 +232,9 @@ public final class AgentHost {
     public init(sourceID: UUID? = nil, driver: TraceDriver) {
         self.sourceID = sourceID
         self.driver = driver
+        driver.onSessionsRestarted = { [weak self] ids in
+            for id in ids { self?.recorders[id]?.beginSession() }
+        }
     }
 
     @discardableResult

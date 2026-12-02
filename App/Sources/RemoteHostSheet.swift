@@ -42,6 +42,7 @@ struct RemoteHostSheet: View {
 
     private var problem: String? {
         guard let info else { return nil }
+        if let w = info.windows { return w.problem }
         if info.baseDir == nil {
             return "The host has no directory that is writable and allows execution (/tmp, ~/.cache/hoptrace)."
         }
@@ -67,7 +68,10 @@ struct RemoteHostSheet: View {
                 Picker("Protocol", selection: $proto) {
                     Text("ICMP").tag(ProbeProtocol.icmp)
                         .disabled(info?.icmpPermitted == false)
-                    Text("UDP").tag(ProbeProtocol.udp)
+                    // Windows hosts have no UDP probes (the agent uses the .NET Ping class).
+                    if info?.isWindows != true {
+                        Text("UDP").tag(ProbeProtocol.udp)
+                    }
                 }
                 .pickerStyle(.segmented)
                 .help("Probe protocol of the targets on the remote host")
@@ -141,16 +145,34 @@ struct RemoteHostSheet: View {
                 }
                 if let info {
                     Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 2) {
-                        GridRow { Text("OS").foregroundStyle(.secondary); Text("\(info.os) \(info.osVersion)") }
-                        GridRow { Text("CPU").foregroundStyle(.secondary); Text(info.cpu) }
-                        GridRow {
-                            Text("ICMP").foregroundStyle(.secondary)
-                            Text(info.icmpPermitted ? "Permitted" : "Not permitted")
+                        if let w = info.windows {
+                            GridRow { Text("OS").foregroundStyle(.secondary); Text("\(w.osName) (\(info.osVersion))") }
+                            GridRow { Text("CPU").foregroundStyle(.secondary); Text(info.cpu) }
+                            GridRow {
+                                Text("PowerShell").foregroundStyle(.secondary)
+                                Text("\(w.psVersion) (\(w.languageMode))")
+                            }
+                            GridRow {
+                                Text("Agent").foregroundStyle(.secondary)
+                                Text("PowerShell script, nothing on disk")
+                            }
+                        } else {
+                            GridRow { Text("OS").foregroundStyle(.secondary); Text("\(info.os) \(info.osVersion)") }
+                            GridRow { Text("CPU").foregroundStyle(.secondary); Text(info.cpu) }
+                            GridRow {
+                                Text("ICMP").foregroundStyle(.secondary)
+                                Text(info.icmpPermitted ? "Permitted" : "Not permitted")
+                            }
+                            GridRow { Text("Directory").foregroundStyle(.secondary); Text(info.baseDir ?? "None") }
                         }
-                        GridRow { Text("Directory").foregroundStyle(.secondary); Text(info.baseDir ?? "None") }
                     }
                     .font(.callout)
-                    if !info.icmpPermitted {
+                    if info.isWindows, problem == nil {
+                        Label("Windows hosts use only ICMP. PowerShell measures the times: single values can be some milliseconds too high.",
+                              systemImage: "info.circle")
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if !info.icmpPermitted, !info.isWindows {
                         Label("ICMP is not permitted for this user on the host. HopTrace uses UDP.",
                               systemImage: "info.circle")
                             .foregroundStyle(.secondary)
@@ -204,7 +226,7 @@ struct RemoteHostSheet: View {
                 let result = try await SSHRunner().detect(host: h)
                 guard !Task.isCancelled, h == hostTrimmed else { return }
                 info = result
-                if !result.icmpPermitted { proto = .udp }
+                if result.isWindows { proto = .icmp } else if !result.icmpPermitted { proto = .udp }
             } catch let e as SSHError {
                 guard !Task.isCancelled, h == hostTrimmed else { return }
                 error = e.message
@@ -219,7 +241,7 @@ struct RemoteHostSheet: View {
     private func start() {
         let configs = model.localTargets.filter { selected.contains($0.id) }.map(\.config)
         let until = duration.seconds.map { Date().addingTimeInterval($0) }
-        let chosen = info?.icmpPermitted == false ? ProbeProtocol.udp : proto
+        let chosen: ProbeProtocol = info?.isWindows == true ? .icmp : info?.icmpPermitted == false ? .udp : proto
         model.startSource(name: name.trimmingCharacters(in: .whitespaces).isEmpty ? hostTrimmed : name.trimmingCharacters(in: .whitespaces),
                           host: hostTrimmed, targets: configs, until: until, proto: chosen)
         dismiss()

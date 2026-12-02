@@ -94,6 +94,7 @@ public final class RemoteTraceDriver: TraceDriver {
     /// A run that was live this long resets the delays.
     @ObservationIgnored public var stableAfter: Double = 60
     @ObservationIgnored public var maxLog = 500
+    @ObservationIgnored public var onSessionsRestarted: (@MainActor ([UUID]) -> Void)?
 
     @ObservationIgnored private let makeRun: RunFactory
     @ObservationIgnored private let sleep: @Sendable (Double) async -> Void
@@ -223,6 +224,8 @@ public final class RemoteTraceDriver: TraceDriver {
                 Task { @MainActor [weak self] in self?.append(text, time: time) }
             },
             onClock: { c in Task { @MainActor [weak self] in self?.runClock(c, generation: gen) } })
+        // Each run has new sessions (route IDs from 1).
+        onSessionsRestarted?(order)
         let r = makeRun(targets, settings, min(maxDuration, 24 * 3600), callbacks)
         run = r
         runID = r.runID

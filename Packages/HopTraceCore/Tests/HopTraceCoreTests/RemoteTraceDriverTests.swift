@@ -173,6 +173,18 @@ final class DelayBox: Sendable {
         #expect(f.driver.log.contains { $0.text.contains("next run in 60 s") })
     }
 
+    @Test func eachRunTellsTheHostThatTheSessionsStartAgain() async throws {
+        let f = try DriverFixture()
+        var restarted: [[UUID]] = []
+        f.driver.onSessionsRestarted = { restarted.append($0) }
+        let a = f.target()
+        f.start(a)
+        await until { f.runs.count == 1 }
+        f.runs[0].end(.failed("lost", permanent: false))
+        await until { f.runs.count == 2 }
+        #expect(restarted == [[a.id], [a.id]])
+    }
+
     @Test func aStableRunResetsTheDelay() async throws {
         let f = try DriverFixture()
         f.driver.stableAfter = 0

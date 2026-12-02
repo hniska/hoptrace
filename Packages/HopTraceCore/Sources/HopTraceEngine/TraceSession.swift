@@ -4,6 +4,11 @@ import FoundationEssentials
 import Foundation
 #endif
 
+/// Finds the address of a host name. The default is the DNS of this device; a remote
+/// run resolves on the remote host.
+public typealias HostResolver = @Sendable (_ host: String, _ family: TargetConfig.AddressFamily,
+                                           _ current: IPAddr?) async throws -> IPAddr
+
 /// Traces one target continuously: one round (one probe per TTL) every interval.
 public actor TraceSession {
     public nonisolated let config: TargetConfig
@@ -11,6 +16,7 @@ public actor TraceSession {
     private let budget: ResponderBudget
     private var settings: EngineSettings
     private let emit: @Sendable (SessionEvent) -> Void
+    private let resolver: HostResolver
 
     public private(set) var address: IPAddr?
     private var roundIndex = 0
@@ -34,8 +40,11 @@ public actor TraceSession {
     private var lastSendError: String?
 
     public init(config: TargetConfig, prober: Prober, budget: ResponderBudget, settings: EngineSettings,
-                address: IPAddr? = nil, emit: @escaping @Sendable (SessionEvent) -> Void) {
+                address: IPAddr? = nil,
+                resolver: @escaping HostResolver = { try await Resolver.resolve($0, family: $1, current: $2) },
+                emit: @escaping @Sendable (SessionEvent) -> Void) {
         self.config = config
+        self.resolver = resolver
         self.prober = prober
         self.budget = budget
         self.settings = settings
@@ -109,7 +118,7 @@ public actor TraceSession {
 
     private func resolve() async {
         do {
-            let ip = try await Resolver.resolve(config.host, family: config.family, current: address)
+            let ip = try await resolver(config.host, config.family, address)
             if ip != address {
                 if address != nil {
                     // New address: the path is unknown again.

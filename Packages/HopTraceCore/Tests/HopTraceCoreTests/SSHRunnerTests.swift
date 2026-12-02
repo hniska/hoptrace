@@ -36,6 +36,11 @@ final class SSHFixture: @unchecked Sendable {
       refused.test) echo "ssh: connect to host refused.test port 22: Connection refused" >&2; exit 255;;
       dns.test) echo "ssh: Could not resolve hostname dns.test: nodename nor servname provided, or not known" >&2; exit 255;;
       noisy.test) echo "Welcome to the fake host"; echo "last login: never";;
+      windows*.test)
+        case "$*" in
+          powershell*) exec python3 "$(dirname "$0")/fake-windows.py" "$host" "$*";;
+          *) cat > /dev/null; echo "'$1' is not recognized as an internal or external command," >&2; exit 1;;
+        esac;;
     esac
     exec /bin/sh -c "$*"
     """#
@@ -65,7 +70,50 @@ final class SSHFixture: @unchecked Sendable {
         base = root.appendingPathComponent("base").path
         try fm.createDirectory(atPath: base, withIntermediateDirectories: true)
         argsFile = root.appendingPathComponent("last-args")
+        try Self.fakeWindows.write(to: root.appendingPathComponent("fake-windows.py"), atomically: true, encoding: .utf8)
     }
+
+    /// Fake Windows host: `powershell` with the detect command, or with the stub and a
+    /// script on stdin. The agent replies as the PowerShell agent does. Path: TTL 1 and 2
+    /// are routers 10.0.0.<ttl>, TTL 3 is the destination. `example.test` is 192.0.2.7.
+    /// Host `windows-clm.test` reports Constrained Language Mode.
+    static let fakeWindows = #"""
+    import os, re, sys
+    host, cmd = sys.argv[1], sys.argv[2]
+    log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows-lines")
+    m = re.search(r"Write-Output (HOPTRACE-MARKER-[0-9A-Fa-f]+) os=Windows cmd=%OS%", cmd)
+    if m:
+        print("noise before the marker")
+        lang = "ConstrainedLanguage" if host == "windows-clm.test" else "FullLanguage"
+        print("\n".join([m.group(1), "os=Windows", "cmd=Windows_NT", "lang=" + lang, "ps=5.1.26100.1",
+                         "cpu=AMD64", "osVersion=10.0.26200", "osName=Microsoft Windows 11 Pro"]))
+        sys.exit(0)
+    n = int(sys.stdin.readline())
+    script = "".join(sys.stdin.readline() for _ in range(n))
+    marker = re.search(r"HOPTRACE-MARKER-[0-9A-Fa-f]+", script)
+    if "HOPTRACE-AGENT" not in script:
+        print(marker.group(0))
+        print("killed=0" if "killed=" in script else "kept=0")
+        sys.exit(0)
+    def say(line):
+        sys.stdout.write(line + "\n"); sys.stdout.flush()
+    say("HOPTRACE-WIN 1")
+    say("I %d 5.1.26100.1 FullLanguage AMD64 10.0.26200.0" % os.getpid())
+    for line in sys.stdin:
+        line = line.rstrip("\n")
+        with open(log, "a") as f: f.write(line + "\n")
+        w = line.split(" ")
+        if w[0] == "P":
+            ttl = int(w[3])
+            if ttl < 3: say("P %s TtlExpired 10.0.0.%d 1.500" % (w[1], ttl))
+            else: say("P %s Success %s 5.250" % (w[1], w[2]))
+        elif w[0] == "R":
+            if w[2] == "example.test": say("R %s 2001:db8::7,192.0.2.7" % w[1])
+            else: say("RE %s No such host is known" % w[1])
+        elif w[0] == "S":
+            say("B stop"); sys.exit(0)
+    say("B stdinClosed")
+    """#
 
     deinit { try? FileManager.default.removeItem(at: root) }
 

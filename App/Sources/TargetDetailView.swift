@@ -78,7 +78,8 @@ struct TargetDetailView: View {
     }
 
     private func errorBar(_ err: String) -> some View {
-        let local = target.address?.isPrivate == true
+        // The Local Network permission of macOS applies only to probes from this Mac.
+        let local = target.config.sourceID == nil && target.address?.isPrivate == true
         return HStack(alignment: .top) {
             Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
             VStack(alignment: .leading, spacing: 2) {

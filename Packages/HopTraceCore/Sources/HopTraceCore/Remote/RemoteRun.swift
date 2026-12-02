@@ -129,6 +129,10 @@ public actor RemoteRun {
             let info = try await runner.detect(host: host)
             self.info = info
             onLog("host: \(info.os) \(info.osVersion) \(info.cpu), ICMP \(info.icmpPermitted ? "permitted" : "not permitted")")
+            if let w = info.windows {
+                if let problem = w.problem { return finish(.failed(problem, permanent: true)) }
+                return finish(await runWindows())
+            }
             guard let base = info.baseDir else {
                 return finish(.failed("The host has no directory that is writable and allows execution (/tmp, ~/.cache/hoptrace).",
                                       permanent: true))
@@ -162,6 +166,33 @@ public actor RemoteRun {
             if let dir { await cleanUp(dir: dir) }
             return finish(.failed("\(error)", permanent: false))
         }
+    }
+
+    // MARK: Windows
+
+    /// The PowerShell agent. This actor sends its stop and reconfigure inputs on to it.
+    private func runWindows() async -> State {
+        let w = WindowsRun(host: host, runID: runID, targets: targets, settings: settings, runner: runner,
+                           options: options, onEvent: onEvent, onState: { [weak self] s in
+                               Task { await self?.set(s) }
+                           }, onLog: onLog)
+        let inputs = self.inputs
+        let pump = Task {
+            for await input in inputs {
+                switch input {
+                case .stop: w.stop()
+                case let .reconfigure(t, s): w.reconfigure(targets: t, settings: s)
+                default: continue
+                }
+            }
+        }
+        // Times come from the clock of this Mac.
+        let zero = ClockOffset(offset: 0, uncertainty: 0)
+        clock = zero
+        onClock(zero)
+        let end = await w.run()
+        pump.cancel()
+        return end
     }
 
     // MARK: Conversation

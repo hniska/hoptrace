@@ -21,6 +21,32 @@ public struct RemoteInfo: Sendable, Equatable {
     public var hashTool: String?
     /// First base directory that is writable and allows execution.
     public var baseDir: String?
+    /// Set for a Windows host. Windows hosts run the PowerShell agent (no upload).
+    public var windows: WindowsInfo?
+
+    public var isWindows: Bool { windows != nil }
+}
+
+/// What detect found on a Windows host.
+public struct WindowsInfo: Sendable, Equatable {
+    /// Product name, for example "Microsoft Windows 11 Pro".
+    public var osName: String
+    public var psVersion: String
+    /// "FullLanguage" is necessary. "ConstrainedLanguage" blocks the agent.
+    public var languageMode: String
+    /// True when the SSH commands run in `cmd.exe` (the default of Windows OpenSSH).
+    public var shellIsCmd: Bool
+
+    /// Why the agent cannot run on this host, or nil.
+    public var problem: String? {
+        if !shellIsCmd {
+            return "The SSH default shell of this Windows host is not cmd.exe. HopTrace supports only cmd.exe (the default of OpenSSH for Windows)."
+        }
+        if languageMode != "FullLanguage" {
+            return "PowerShell on this host runs in \(languageMode) mode. The HopTrace agent for Windows needs FullLanguage mode."
+        }
+        return nil
+    }
 }
 
 public struct CleanupReport: Sendable, Equatable {
@@ -187,7 +213,14 @@ public struct SSHRunner: Sendable {
 
     public func detect(host: String) async throws -> RemoteInfo {
         let bases = try baseDirs.map { RemoteSafe.shellBase(try RemoteSafe.baseDir($0)) }.joined(separator: " ")
-        let r = try await runScript(host: host, script: RemoteScripts.detect(bases: bases))
+        let r: SSHResult
+        do {
+            r = try await runScript(host: host, script: RemoteScripts.detect(bases: bases))
+        } catch let e as SSHError where e.kind == .noMarker {
+            // `/bin/sh` does not exist: try Windows.
+            if let w = try await detectWindows(host: host) { return w }
+            throw e
+        }
         let kv = Self.keyValues(r.stdout)
         guard let os = kv["os"], let cpu = kv["cpu"] else {
             throw SSHError(kind: .scriptFailed, message: "Detect failed on \(host): \(r.stderr.prefix(200))")

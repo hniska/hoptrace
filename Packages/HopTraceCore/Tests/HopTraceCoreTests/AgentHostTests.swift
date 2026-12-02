@@ -21,6 +21,7 @@ final class FakeDriver: TraceDriver {
     func stop(_ id: UUID) { stopped.append(id) }
     func release(_ id: UUID) { released.append(id) }
     func update(settings: EngineSettings) { self.settings.append(settings) }
+    var onSessionsRestarted: (@MainActor ([UUID]) -> Void)?
 
     /// Emit function of the n-th session of a target (0 = first).
     func emit(_ id: UUID, session n: Int) -> @Sendable (SessionEvent) -> Void { emits[id]![n] }
@@ -78,6 +79,27 @@ func drain() async {
         #expect(hooked.count == 1)
         store.flush()
         #expect(store.roundCount(target: config.id) == 1)
+    }
+
+    /// A remote driver starts a new run by itself after a disconnect. The sessions of the
+    /// new run count route IDs from 1 again, and the old send error does not apply.
+    @Test func aDriverRestartResetsTheRouteMapAndTheSendError() async throws {
+        let driver = FakeDriver()
+        let host = AgentHost(driver: driver)
+        let config = TargetConfig(host: "9.9.9.9")
+        let rec = host.add(config, retention: 3600, store: nil)
+        host.start(config.id, settings: EngineSettings(), thresholds: StatusThresholds())
+        let emit = driver.emit(config.id, session: 0)
+        emit(.round(round(0, route: 1, pathA)))
+        emit(.sendError("no reply from the Windows agent"))
+        await until { rec.state.sendError != nil }
+
+        // New run: the same emit function, route IDs from 1, another path.
+        driver.onSessionsRestarted?([config.id])
+        #expect(rec.state.sendError == nil)
+        emit(.round(round(1, route: 1, pathB)))
+        await until { rec.history.rounds.count == 2 }
+        #expect(rec.history.rounds.map(\.routeID) == [1, 2])
     }
 
     @Test func eventsOfAnEarlierSessionAreIgnored() async throws {
