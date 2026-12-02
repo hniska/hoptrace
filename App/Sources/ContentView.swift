@@ -77,7 +77,9 @@ struct SidebarView: View {
                 .onMove { model.move(from: $0, to: $1) }
             }
             ForEach(model.sources) { s in
-                Section {
+                // Always expanded: the header has a menu button, and in a collapsible
+                // section a click on it also hides or shows the section.
+                Section(isExpanded: .constant(true)) {
                     ForEach(model.targets(of: s)) { t in
                         TargetRowView(target: t, showSource: false)
                             .tag(t.id)

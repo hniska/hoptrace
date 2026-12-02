@@ -511,6 +511,7 @@ final class AppModel {
         for t in targets where t.config.sourceID == id { remove(t.id) }
         hosts[id] = nil
         drivers[id] = nil
+        store?.delete(source: id)
         sources.removeAll { $0.id == id }
         if logSource?.id == id { logSource = nil }
         saveSources()

@@ -88,6 +88,31 @@ import Testing
         #expect(e.log.contains { $0.hasPrefix("cleanup: process") })
     }
 
+    /// A new configuration while the run is live: the agent stops the removed target and
+    /// starts the new one, in the same run.
+    @Test func reconfigureWhileLiveChangesTheTargets() async throws {
+        let f = try SSHFixture()
+        let e = Events()
+        let a = TargetConfig(host: "127.0.0.1", interval: 0.5, proto: .udp)
+        let b = TargetConfig(host: "127.0.0.1", interval: 0.5, proto: .udp, udpPort: 33500)
+        let run = makeRun(f, e, targets: [a], binaries: try Self.agents(in: f.root))
+        let task = Task { await run.run() }
+        await waitFor { e.rounds.contains { $0.0 == a.id } }
+        var settings = EngineSettings()
+        settings.pacingMs = 0
+        run.reconfigure(targets: [b], settings: settings)
+        await waitFor { e.rounds.filter { $0.0 == b.id }.count >= 2 }
+        // Rounds of a that were in progress can arrive a short time after the change.
+        try await Task.sleep(for: .milliseconds(700))
+        let aCount = e.rounds.filter { $0.0 == a.id }.count
+        try await Task.sleep(for: .seconds(1))
+        #expect(e.rounds.filter { $0.0 == a.id }.count == aCount, "a must stop")
+        #expect(e.rounds.filter { $0.0 == b.id }.count >= 2, "\(e.log) states \(e.states) a \(aCount)")
+        run.stop()
+        #expect(await task.value == .ended("Stopped."))
+        #expect(e.states.filter { $0 == .live }.count == 1, "one run only")
+    }
+
     /// The agent process dies (for example the host reboots): the run fails, not permanent.
     @Test func agentDeathIsAConnectionFailure() async throws {
         let f = try SSHFixture()

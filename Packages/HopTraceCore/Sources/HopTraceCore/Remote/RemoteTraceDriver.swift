@@ -84,7 +84,9 @@ public final class RemoteTraceDriver: TraceDriver {
     public private(set) var clock: RemoteRun.ClockOffset?
     public private(set) var runID: String?
     /// End of the measurement (nil = until stopped). The runs stop at this time.
-    public var until: Date?
+    public var until: Date? {
+        didSet { armDeadline() }
+    }
     /// Database for the `runs` table (nil when storage is off).
     @ObservationIgnored public var store: HistoryStore?
     /// Delays before the next run after a failure. The last value repeats.
@@ -106,6 +108,7 @@ public final class RemoteTraceDriver: TraceDriver {
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var syncPending = false
     @ObservationIgnored private var nextLogID = 0
+    @ObservationIgnored private var deadlineTask: Task<Void, Never>?
 
     /// Driver for a real SSH host.
     public convenience init(source: TraceSource, binaries: AgentBinaries, store: HistoryStore?,
@@ -226,9 +229,25 @@ public final class RemoteTraceDriver: TraceDriver {
         liveSince = nil
         phase = .connecting
         append("run \(r.runID): start")
+        armDeadline()
         Task { @MainActor [weak self] in
             let end = await r.run()
             self?.runEnded(end, generation: gen)
+        }
+    }
+
+    /// Stops the run at `until`. The agent also has a deadline, but a new `until` does not
+    /// go to an agent that runs now.
+    private func armDeadline() {
+        deadlineTask?.cancel()
+        deadlineTask = nil
+        guard let until, run != nil else { return }
+        deadlineTask = Task { @MainActor [weak self] in
+            let wait = until.timeIntervalSinceNow
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            guard !Task.isCancelled, let self, let run = self.run, self.until == until else { return }
+            self.append("the selected duration ended: stop the run")
+            run.stop()
         }
     }
 
@@ -262,13 +281,15 @@ public final class RemoteTraceDriver: TraceDriver {
     private func runEnded(_ end: RemoteRun.State, generation gen: Int) {
         guard gen == generation else { return }
         run = nil
-        let reason: String
+        var reason: String
         var permanent = false
         switch end {
         case .ended(let m): reason = m
         case let .failed(m, p): reason = m; permanent = p
         default: reason = "The run ended."
         }
+        let durationEnded = until.map { $0 <= Date().addingTimeInterval(1) } ?? false
+        if durationEnded, !active.isEmpty { reason = "The selected duration ended." }
         append("run \(runID ?? "?"): end: \(reason)")
         if let runID, liveSince != nil {
             store?.endRun(id: runID, time: Date(), reason: reason)
@@ -278,8 +299,8 @@ public final class RemoteTraceDriver: TraceDriver {
 
         if active.isEmpty {
             phase = .idle
-        } else if let until, until <= Date().addingTimeInterval(1) {
-            phase = .ended("The selected duration ended.")
+        } else if durationEnded {
+            phase = .ended(reason)
         } else if permanent {
             phase = .failed(reason)
         } else {
@@ -297,7 +318,9 @@ public final class RemoteTraceDriver: TraceDriver {
         }
     }
 
-    private func append(_ text: String, time: Date = Date()) {
+    private func append(_ raw: String, time: Date = Date()) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
         log.append(LogLine(id: nextLogID, time: time, text: text))
         nextLogID += 1
         if log.count > maxLog { log.removeFirst(log.count - maxLog) }
