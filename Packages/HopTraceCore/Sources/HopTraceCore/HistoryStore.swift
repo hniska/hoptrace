@@ -2,6 +2,29 @@
 import Foundation
 import SQLite3
 
+/// One run of a trace source (for example one start of a remote agent).
+public struct RunRecord: Sendable, Equatable {
+    public var id: String
+    public var source: UUID
+    public var start: Date
+    /// nil while the run is active.
+    public var end: Date?
+    public var clockOffset: Double
+    public var clockUncertainty: Double
+    public var endReason: String?
+
+    public init(id: String, source: UUID, start: Date, end: Date? = nil, clockOffset: Double,
+                clockUncertainty: Double, endReason: String? = nil) {
+        self.id = id
+        self.source = source
+        self.start = start
+        self.end = end
+        self.clockOffset = clockOffset
+        self.clockUncertainty = clockUncertainty
+        self.endReason = endReason
+    }
+}
+
 /// SQLite database with the probe rounds and route changes of all targets.
 ///
 /// Writes are buffered and written in one transaction every `flushInterval` seconds.
@@ -27,7 +50,7 @@ public final class HistoryStore: @unchecked Sendable {
     /// Last write error (nil when the last write worked).
     public private(set) var lastError: String?
 
-    static let schemaVersion: Int32 = 1
+    static let schemaVersion: Int32 = 2
     static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     /// Opens (or creates) the database. A nil URL makes an in-memory database (for tests).
@@ -95,6 +118,21 @@ public final class HistoryStore: @unchecked Sendable {
                 );
                 CREATE INDEX IF NOT EXISTS route_changes_target_time ON route_changes(target, time);
                 PRAGMA user_version = 1;
+                """)
+        }
+        if version < 2 {
+            try exec("""
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY,
+                    source BLOB NOT NULL,
+                    start REAL NOT NULL,
+                    end REAL,
+                    clock_offset REAL NOT NULL,
+                    clock_uncertainty REAL NOT NULL,
+                    end_reason TEXT
+                );
+                CREATE INDEX IF NOT EXISTS runs_source_start ON runs(source, start);
+                PRAGMA user_version = 2;
                 """)
         }
     }
@@ -232,7 +270,82 @@ public final class HistoryStore: @unchecked Sendable {
         }
     }
 
+    // MARK: Runs
+
+    /// Saves a run. A run with the same id is replaced.
+    public func startRun(_ r: RunRecord) {
+        queue.sync {
+            guard let st = try? prepare("""
+                INSERT OR REPLACE INTO runs (id, source, start, end, clock_offset, clock_uncertainty, end_reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """) else { return }
+            defer { sqlite3_finalize(st) }
+            sqlite3_bind_text(st, 1, r.id, -1, Self.transient)
+            bind(st, 2, r.source)
+            sqlite3_bind_double(st, 3, r.start.timeIntervalSince1970)
+            if let end = r.end { sqlite3_bind_double(st, 4, end.timeIntervalSince1970) } else { sqlite3_bind_null(st, 4) }
+            sqlite3_bind_double(st, 5, r.clockOffset)
+            sqlite3_bind_double(st, 6, r.clockUncertainty)
+            if let reason = r.endReason { sqlite3_bind_text(st, 7, reason, -1, Self.transient) } else { sqlite3_bind_null(st, 7) }
+            _ = sqlite3_step(st)
+        }
+    }
+
+    /// Sets the clock offset and uncertainty of a run.
+    public func updateRunClock(id: String, offset: Double, uncertainty: Double) {
+        queue.sync {
+            guard let st = try? prepare("UPDATE runs SET clock_offset = ?, clock_uncertainty = ? WHERE id = ?") else { return }
+            defer { sqlite3_finalize(st) }
+            sqlite3_bind_double(st, 1, offset)
+            sqlite3_bind_double(st, 2, uncertainty)
+            sqlite3_bind_text(st, 3, id, -1, Self.transient)
+            _ = sqlite3_step(st)
+        }
+    }
+
+    /// Sets the end time and the reason of a run.
+    public func endRun(id: String, time: Date, reason: String?) {
+        queue.sync {
+            guard let st = try? prepare("UPDATE runs SET end = ?, end_reason = ? WHERE id = ?") else { return }
+            defer { sqlite3_finalize(st) }
+            sqlite3_bind_double(st, 1, time.timeIntervalSince1970)
+            if let reason { sqlite3_bind_text(st, 2, reason, -1, Self.transient) } else { sqlite3_bind_null(st, 2) }
+            sqlite3_bind_text(st, 3, id, -1, Self.transient)
+            _ = sqlite3_step(st)
+        }
+    }
+
+    /// Runs of one source (nil = all sources), oldest first.
+    public func runs(source: UUID?) -> [RunRecord] {
+        queue.sync {
+            var sql = "SELECT id, source, start, end, clock_offset, clock_uncertainty, end_reason FROM runs"
+            if source != nil { sql += " WHERE source = ?" }
+            sql += " ORDER BY start, id"
+            guard let st = try? prepare(sql) else { return [] }
+            defer { sqlite3_finalize(st) }
+            if let source { bind(st, 1, source) }
+            var out: [RunRecord] = []
+            while sqlite3_step(st) == SQLITE_ROW {
+                let b = blob(st, 1)
+                guard b.count == 16, let idText = sqlite3_column_text(st, 0) else { continue }
+                let end: Date? = sqlite3_column_type(st, 3) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(st, 3))
+                let reason: String? = sqlite3_column_text(st, 6).map { String(cString: $0) }
+                out.append(RunRecord(id: String(cString: idText),
+                                     source: UUID(uuid: b.withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }),
+                                     start: Date(timeIntervalSince1970: sqlite3_column_double(st, 2)), end: end,
+                                     clockOffset: sqlite3_column_double(st, 4), clockUncertainty: sqlite3_column_double(st, 5),
+                                     endReason: reason))
+            }
+            return out
+        }
+    }
+
     // MARK: Deleting
+
+    /// Deletes all runs of one source.
+    public func delete(source: UUID) {
+        queue.sync { run("DELETE FROM runs WHERE source = ?", source) }
+    }
 
     /// Deletes all data of one target.
     public func delete(target: UUID) {
@@ -268,7 +381,7 @@ public final class HistoryStore: @unchecked Sendable {
         queue.sync {
             pendingRounds.removeAll()
             pendingChanges.removeAll()
-            try? exec("DELETE FROM rounds; DELETE FROM route_changes; PRAGMA incremental_vacuum;")
+            try? exec("DELETE FROM rounds; DELETE FROM route_changes; DELETE FROM runs; PRAGMA incremental_vacuum;")
         }
     }
 
@@ -277,7 +390,7 @@ public final class HistoryStore: @unchecked Sendable {
         queue.sync {
             flushLocked()
             let t = date.timeIntervalSince1970
-            for sql in ["DELETE FROM rounds WHERE time < ?", "DELETE FROM route_changes WHERE time < ?"] {
+            for sql in ["DELETE FROM rounds WHERE time < ?", "DELETE FROM route_changes WHERE time < ?", "DELETE FROM runs WHERE end < ?"] {
                 guard let st = try? prepare(sql) else { continue }
                 sqlite3_bind_double(st, 1, t)
                 _ = sqlite3_step(st)

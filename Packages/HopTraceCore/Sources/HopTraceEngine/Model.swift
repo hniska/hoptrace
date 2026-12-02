@@ -25,12 +25,17 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
     public var timelineHops: [String]
     /// Opt-out of the global alert rules for this target.
     public var alertsMuted = false
+    /// The place the measurement comes from. nil = this Mac.
+    public var sourceID: UUID?
+    /// Links the same target on different sources. nil = no group.
+    public var groupID: UUID?
 
     public init(id: UUID = UUID(), host: String, label: String = "", interval: Double = 2.5,
                 proto: ProbeProtocol = .icmp, udpPort: UInt16 = 33434, family: AddressFamily = .auto,
                 payloadLength: Int = 32, paused: Bool = false,
                 icmpIdentifier: UInt16 = UInt16.random(in: 1...UInt16.max),
-                flowSum: UInt16 = UInt16.random(in: 1...0xfffe), timelineHops: [String] = []) {
+                flowSum: UInt16 = UInt16.random(in: 1...0xfffe), timelineHops: [String] = [],
+                sourceID: UUID? = nil, groupID: UUID? = nil) {
         self.id = id
         self.host = host
         self.label = label
@@ -43,10 +48,12 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
         self.icmpIdentifier = icmpIdentifier
         self.flowSum = flowSum
         self.timelineHops = timelineHops
+        self.sourceID = sourceID
+        self.groupID = groupID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, host, label, interval, proto, udpPort, family, payloadLength, paused, icmpIdentifier, flowSum, timelineHops, alertsMuted
+        case id, host, label, interval, proto, udpPort, family, payloadLength, paused, icmpIdentifier, flowSum, timelineHops, alertsMuted, sourceID, groupID
     }
 
     /// Decodes configurations of older app versions too: missing keys get default values.
@@ -66,7 +73,12 @@ public struct TargetConfig: Codable, Hashable, Identifiable, Sendable {
         flowSum = try c.decodeIfPresent(UInt16.self, forKey: .flowSum) ?? d.flowSum
         timelineHops = try c.decodeIfPresent([String].self, forKey: .timelineHops) ?? []
         alertsMuted = try c.decodeIfPresent(Bool.self, forKey: .alertsMuted) ?? false
+        sourceID = try c.decodeIfPresent(UUID.self, forKey: .sourceID)
+        groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
     }
+
+    /// The group of this target: the group id, or the own id when there is none.
+    public var group: UUID { groupID ?? id }
 
     public var displayName: String { label.isEmpty ? host : label }
 

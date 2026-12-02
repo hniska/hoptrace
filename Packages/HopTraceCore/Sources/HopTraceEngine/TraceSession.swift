@@ -25,6 +25,12 @@ public actor TraceSession {
     private var roundsWithoutDestination = 0
 
     private var loop: Task<Void, Never>?
+    /// Rounds in progress (non-serial mode), by round index.
+    private var roundTasks: [Int: Task<Void, Never>] = [:]
+    /// True after stop(). No event is emitted then.
+    private var stopped = false
+    /// Counts stop() calls. A round that started before a stop() must not report.
+    private var generation = 0
     private var lastSendError: String?
 
     public init(config: TargetConfig, prober: Prober, budget: ResponderBudget, settings: EngineSettings,
@@ -40,12 +46,26 @@ public actor TraceSession {
 
     public func start() {
         guard loop == nil else { return }
+        stopped = false
         loop = Task { await self.run() }
     }
 
+    /// Stops the session. After this call returns, the session emits no more events.
     public func stop() {
+        stopped = true
+        generation += 1
         loop?.cancel()
         loop = nil
+        for task in roundTasks.values { task.cancel() }
+        roundTasks.removeAll()
+    }
+
+    private func send(_ event: SessionEvent) {
+        if !stopped { emit(event) }
+    }
+
+    private func roundEnded(_ index: Int, generation g: Int) {
+        if g == generation { roundTasks[index] = nil }
     }
 
     public func update(settings: EngineSettings) {
@@ -71,7 +91,11 @@ public actor TraceSession {
             if serialRounds {
                 _ = await runRound(index: idx, at: Date())
             } else {
-                Task { _ = await self.runRound(index: idx, at: Date()) }
+                let g = generation
+                roundTasks[idx] = Task {
+                    _ = await self.runRound(index: idx, at: Date())
+                    await self.roundEnded(idx, generation: g)
+                }
             }
             next = next.advanced(by: .milliseconds(Int(max(0.2, config.interval) * 1000)))
             if next < clock.now { next = clock.now }
@@ -94,10 +118,10 @@ public actor TraceSession {
                     discovery = true
                 }
                 address = ip
-                emit(.resolved(ip))
+                send(.resolved(ip))
             }
         } catch {
-            if address == nil { emit(.resolveFailed("\(error)")) }
+            if address == nil { send(.resolveFailed("\(error)")) }
         }
     }
 
@@ -114,7 +138,8 @@ public actor TraceSession {
     /// Runs one round and emits it. Public so tests can drive rounds directly.
     @discardableResult
     public func runRound(index: Int, at time: Date) async -> RoundRecord? {
-        guard let dest = address else { return nil }
+        guard !stopped, let dest = address else { return nil }
+        let startGeneration = generation
         let limit = probeLimit()
         if discovery { lastDiscovery = time }
         let seqBase = sequence
@@ -144,6 +169,8 @@ public actor TraceSession {
             }
             for await (ttl, outcome) in group { outcomes[ttl - 1] = outcome }
         }
+        // A stop() during the round: do not report and do not change the state.
+        if stopped || startGeneration != generation { return nil }
         return finish(index: index, time: time, destination: dest, outcomes: outcomes)
     }
 
@@ -174,7 +201,7 @@ public actor TraceSession {
         let anyReply = outcomes.contains { if case .reply = $0 { return true } else { return false } }
         if failure != lastSendError, failure != nil || anyReply {
             lastSendError = failure
-            emit(.sendError(failure))
+            send(.sendError(failure))
         }
 
         let hops = destTTL.map { Array(results.prefix($0)) } ?? results
@@ -207,8 +234,8 @@ public actor TraceSession {
         let change = tracker.observe(RouteTracker.Route(hops: hops.map(\.responder), reachedDestination: destTTL != nil), at: time)
         let record = RoundRecord(index: index, time: time, hops: hops, destination: destination,
                                  destinationTTL: destTTL, routeID: tracker.currentID, target: dest)
-        if let change { emit(.routeChange(change)) }
-        emit(.round(record))
+        if let change { send(.routeChange(change)) }
+        send(.round(record))
         return record
     }
 }
