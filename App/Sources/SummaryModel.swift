@@ -95,8 +95,8 @@ final class SummaryModel {
                 let rounds = Array(i.history.window(from: start, to: end))
                 let changes = i.history.routeChanges
                 let s = TargetSummary.compute(rounds: rounds, routeChanges: changes, from: start, to: end)
-                let buckets = Stats.timeline(rounds, from: start, to: end, buckets: chartBuckets) { $0.destination }
-                let spark = Stats.timeline(rounds, from: start, to: end, buckets: 40) { $0.destination }
+                let buckets = Stats.timeline(rounds, from: start, to: end, buckets: chartBuckets, aligned: true) { $0.destination }
+                let spark = Stats.timeline(rounds, from: start, to: end, buckets: 40, aligned: true) { $0.destination }
                     .filter(\.hasData).map(\.avg)
                 return SummaryRow(id: i.id, name: i.name, host: i.host, address: i.address, proto: i.proto, paused: i.paused,
                                   summary: s, sparkline: spark, buckets: buckets,

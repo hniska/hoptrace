@@ -187,7 +187,7 @@ public final class AgentRuntime: Sendable {
             send(.timeReply(AgentTimeReply(id: p.id, appTime: p.appTime, agentTime: clock.wallTime())))
         case .stop:
             finish(AgentBye(reason: .stop))
-        case .helloReply, .configApplied, .round, .routeChange, .event, .gap, .timeReply, .bye:
+        case .helloReply, .configApplied, .round, .routeChange, .rawRound, .event, .gap, .timeReply, .bye:
             break
         }
     }

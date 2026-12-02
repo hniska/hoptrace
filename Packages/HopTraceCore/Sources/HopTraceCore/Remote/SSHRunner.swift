@@ -43,7 +43,7 @@ public struct WindowsInfo: Sendable, Equatable {
             return "The SSH default shell of this Windows host is not cmd.exe. HopTrace supports only cmd.exe (the default of OpenSSH for Windows)."
         }
         if languageMode != "FullLanguage" {
-            return "PowerShell on this host runs in \(languageMode) mode. The HopTrace agent for Windows needs FullLanguage mode."
+            return "PowerShell on this host runs in \(languageMode) mode. HopTrace installs its Windows agent with PowerShell, which needs FullLanguage mode."
         }
         return nil
     }

@@ -88,6 +88,8 @@ public actor RemoteRun {
     private let inputs: AsyncStream<Input>
     private let inputContinuation: AsyncStream<Input>.Continuation
     private var agent: AgentProcess?
+    /// Raw rounds (Windows agent): the round logic of each target.
+    private var builders: [UUID: (builder: RoundBuilder, destination: IPAddr, lastIndex: Int)] = [:]
 
     public init(host: String, targets: [TargetConfig], settings: EngineSettings, binaries: AgentBinaries,
                 runner: SSHRunner = SSHRunner(), options: Options = Options(),
@@ -131,7 +133,7 @@ public actor RemoteRun {
             onLog("host: \(info.os) \(info.osVersion) \(info.cpu), ICMP \(info.icmpPermitted ? "permitted" : "not permitted")")
             if let w = info.windows {
                 if let problem = w.problem { return finish(.failed(problem, permanent: true)) }
-                return finish(await runWindows())
+                return finish(await runWindows(info))
             }
             guard let base = info.baseDir else {
                 return finish(.failed("The host has no directory that is writable and allows execution (/tmp, ~/.cache/hoptrace).",
@@ -170,29 +172,66 @@ public actor RemoteRun {
 
     // MARK: Windows
 
-    /// The PowerShell agent. This actor sends its stop and reconfigure inputs on to it.
-    private func runWindows() async -> State {
-        let w = WindowsRun(host: host, runID: runID, targets: targets, settings: settings, runner: runner,
-                           options: options, onEvent: onEvent, onState: { [weak self] s in
-                               Task { await self?.set(s) }
-                           }, onLog: onLog)
-        let inputs = self.inputs
-        let pump = Task {
-            for await input in inputs {
-                switch input {
-                case .stop: w.stop()
-                case let .reconfigure(t, s): w.reconfigure(targets: t, settings: s)
-                default: continue
-                }
-            }
+    /// The compiled agent for Windows (`agent-windows`). It speaks the same protocol, but it
+    /// sends raw rounds (`rawRound`); `converse` makes the records.
+    private func runWindows(_ info: RemoteInfo) async -> State {
+        guard let binary = binaries.binary(os: "windows", cpu: info.cpu) else {
+            return .failed("There is no agent for Windows \(info.cpu).", permanent: true)
         }
-        // Times come from the clock of this Mac.
-        let zero = ClockOffset(offset: 0, uncertainty: 0)
-        clock = zero
-        onClock(zero)
-        let end = await w.run()
-        pump.cancel()
-        return end
+        if let swept = try? await runner.sweepWindows(host: host), !swept.removed.isEmpty {
+            onLog("removed \(swept.removed.count) old agent folders")
+        }
+        var runName: String?
+        do {
+            set(.uploading)
+            let expiry = Int(Date().timeIntervalSince1970) + options.maxDuration + 300
+            let name = try await runner.installWindows(host: host, runID: runID, expiry: expiry,
+                                                       gzipData: binary.gzip, sha256: binary.sha256)
+            runName = name
+            set(.starting)
+            let agent = try runner.startWindows(host: host, runName: name, runID: runID, lease: options.lease,
+                                                maxDuration: options.maxDuration)
+            self.agent = agent
+            startReaders(agent)
+            let end = await converse(agent: agent, expectedSHA: binary.sha256)
+            await shutdown(agent: agent)
+            await cleanUpWindows(runName: name)
+            return end
+        } catch let e as SSHError {
+            if let runName { await cleanUpWindows(runName: runName) }
+            return .failed(e.message, permanent: e.isPermanent)
+        } catch {
+            if let runName { await cleanUpWindows(runName: runName) }
+            return .failed("\(error)", permanent: false)
+        }
+    }
+
+    private func cleanUpWindows(runName: String) async {
+        do {
+            let r = try await runner.cleanupWindows(host: host, runName: runName, runID: runID)
+            onLog("cleanup: process \(r.process.rawValue), folder \(r.directoryRemoved ? "removed" : "NOT removed")")
+        } catch {
+            onLog("cleanup failed (the next run removes old folders): \(error)")
+        }
+    }
+
+    /// Makes the records of raw rounds (Windows agent): one builder for each target.
+    /// A new builder when the round index goes back (the agent started the target again).
+    private func handleRaw(_ raw: AgentRawRound, target: UUID) {
+        var entry = builders[target]
+        if entry == nil || raw.index <= entry!.lastIndex {
+            entry = (RoundBuilder(confirmRounds: settings.routeConfirmRounds), raw.destination, -1)
+        } else if entry!.destination != raw.destination {
+            entry!.builder.addressChanged(confirmRounds: settings.routeConfirmRounds)
+        }
+        guard var e = entry else { return }
+        e.builder.setConfirmRounds(settings.routeConfirmRounds)
+        let (_, events) = e.builder.finish(index: raw.index, time: appTime(raw.time), destination: raw.destination,
+                                           outcomes: raw.outcomes, settings: settings)
+        e.destination = raw.destination
+        e.lastIndex = raw.index
+        builders[target] = e
+        for event in events { onEvent(target, event) }
     }
 
     // MARK: Conversation
@@ -351,6 +390,9 @@ public actor RemoteRun {
                     var c = change
                     c.time = appTime(c.time)
                     onEvent(target, .routeChange(c))
+
+                case let .rawRound(_, target, raw):
+                    handleRaw(raw, target: target)
 
                 case .event(let e):
                     guard let t = e.target else {

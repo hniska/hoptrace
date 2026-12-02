@@ -1,8 +1,14 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import Testing
 @testable import HopTraceCore
 @testable import HopTraceEngine
+
+/// The root of the repository.
+private let repoRoot = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
 
 @Suite struct WindowsAgentTests {
     // MARK: Command line
@@ -11,10 +17,9 @@ import Testing
     static let cmdSpecial = Set("\"'&|<>^%")
 
     @Test func stubNeedsNoQuotesInCmd() {
-        let cmd = WindowsAgent.command(tag: WindowsAgent.agentTag(runID: "r0123456789ab", expiry: 1_800_000_000))
+        let cmd = WindowsAgent.command(tag: "script")
         #expect(cmd.hasPrefix("powershell -NoLogo -NoProfile -NonInteractive -Command "))
         #expect(!cmd.contains { Self.cmdSpecial.contains($0) })
-        #expect(cmd.contains("hoptrace-r0123456789ab-1800000000"))
         #expect(cmd.count < 1000)
     }
 
@@ -26,14 +31,38 @@ import Testing
         #expect(cmd.contains("Write-Output HOPTRACE-MARKER-ABC os=Windows cmd=%OS%"))
     }
 
-    @Test func payloadStartsWithTheLineCount() {
-        let p = String(decoding: WindowsAgent.payload(script: "a\r\nb\nc"), as: UTF8.self)
-        #expect(p == "3\na\nb\nc\n")
-        let agent = WindowsAgent.agentScript(runID: "r1", lease: 30, maxDuration: 900)
-        let lines = String(decoding: WindowsAgent.payload(script: agent), as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
-        #expect(Int(lines[0]) == lines.count - 2)   // count line and the last line end
-        #expect(agent.contains("$Lease = 30") && agent.contains("$MaxDuration = 900") && agent.contains("HOPTRACE-AGENT"))
-        #expect(agent.unicodeScalars.allSatisfy { $0.isASCII })
+    @Test func startCommandLetsCmdExpandTheUserFolder() {
+        let cmd = WindowsAgent.startCommand(runName: "r0123-1800000000", runID: "r0123", lease: 30, maxDuration: 900)
+        #expect(cmd == #"cd /d "%LOCALAPPDATA%\HopTrace\runs\r0123-1800000000" && .\hoptrace-agent.exe --stdio --run-id r0123 --run-dir . --lease 30 --max-duration 900"#)
+        // Two quotes only, and the command does not start with a quote (cmd /c keeps them then).
+        #expect(cmd.filter { $0 == "\"" }.count == 2)
+        #expect(!cmd.hasPrefix("\""))
+    }
+
+    @Test func payloadHasTheCountTheScriptAndTheData() {
+        let p = String(decoding: WindowsAgent.payload(script: "a\r\nb", data: ["X", "END"]), as: UTF8.self)
+        #expect(p == "2\na\nb\nX\nEND\n")
+    }
+
+    @Test func uploadLinesAreShortAndEndWithEND() throws {
+        let data = Data((0..<10_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let lines = WindowsAgent.uploadLines(data)
+        #expect(lines.last == "END")
+        #expect(lines.dropLast().allSatisfy { $0.count <= WindowsAgent.base64LineLength })
+        #expect(lines.count == 5)
+        #expect(Data(base64Encoded: lines.dropLast().joined()) == data)
+    }
+
+    @Test func scriptsUseLiteralsForValues() {
+        let install = WindowsAgent.installScript(marker: "M1", runName: "r1-2")
+        #expect(install.contains(#"(Join-Path $env:LOCALAPPDATA 'HopTrace\runs\r1-2')"#))
+        #expect(install.contains("$out.WriteLine('M1')"))
+        let cleanup = WindowsAgent.cleanupScript(marker: "M2", runName: "r1-2", runID: "r1")
+        #expect(cleanup.contains("Stop-Agent 'r1'"))
+        #expect(cleanup.contains("Name='hoptrace-agent.exe'"))
+        #expect(WindowsAgent.sweepScript(marker: "M3").contains("'^(r[0-9a-f]+)-([0-9]+)$'"))
+        #expect(WindowsAgent.sweepScript(marker: "M3").contains("'agent.pid'"))
+        #expect(WindowsAgent.sweepScript(marker: "M3").contains("(Find-Agent $Matches[1]).Count -eq 0"))
     }
 
     @Test func cpuNames() {
@@ -45,126 +74,90 @@ import Testing
         #expect(WindowsAgent.literal("a'b") == "'a''b'")
     }
 
-    // MARK: Lines
+    // MARK: Raw round frame
 
-    @Test func parsesAgentLines() {
-        #expect(WindowsAgentLine("I 108 5.1.26100.9818 FullLanguage AMD64 10.0.26200.0")
-                == .info(pid: 108, psVersion: "5.1.26100.9818", languageMode: "FullLanguage", cpu: "AMD64", osVersion: "10.0.26200.0"))
-        #expect(WindowsAgentLine("P 12 TtlExpired 10.131.236.114 26.482\r")
-                == .probe(id: 12, status: "TtlExpired", from: "10.131.236.114", rttMs: 26.482))
-        #expect(WindowsAgentLine("P 12 Success 1.1.1.1 20.5 extra=1")
-                == .probe(id: 12, status: "Success", from: "1.1.1.1", rttMs: 20.5))
-        #expect(WindowsAgentLine("PE 99 Exception calling \"Parse\"") == .probeError(id: 99, message: "Exception calling \"Parse\""))
-        #expect(WindowsAgentLine("R 1 1.0.0.1,1.1.1.1") == .resolved(id: 1, addresses: ["1.0.0.1", "1.1.1.1"]))
-        #expect(WindowsAgentLine("R 1") == .resolved(id: 1, addresses: []))
-        #expect(WindowsAgentLine("RE 2 No such host is known") == .resolveError(id: 2, message: "No such host is known"))
-        #expect(WindowsAgentLine("B stop") == .bye(reason: "stop", message: ""))
-        #expect(WindowsAgentLine("B error Out of memory") == .bye(reason: "error", message: "Out of memory"))
-        #expect(WindowsAgentLine("L unknown message: X") == .log("unknown message: X"))
-        #expect(WindowsAgentLine("P x Success 1.1.1.1 2") == .unknown("P x Success 1.1.1.1 2"))
-        #expect(WindowsAgentLine("Z") == .unknown("Z"))
+    static let fixtureRound = AgentRawRound(
+        index: 3, time: Date(timeIntervalSince1970: 1_700_000_000.25), destination: IPAddr("192.0.2.7")!,
+        outcomes: [.reply(from: IPAddr("10.0.0.1")!, rttMs: 1.5, kind: .timeExceeded), .timeout, .notProbed,
+                   .failed("no route"), .reply(from: IPAddr("192.0.2.7")!, rttMs: 12.25, kind: .unreachable(code: 3)),
+                   .reply(from: IPAddr("2001:db8::7")!, rttMs: 20, kind: .echoReply)])
+    static let fixtureTarget = UUID(uuidString: "00112233-4455-6677-8899-AABBCCDDEEFF")!
+
+    /// The Go agent (`agent-windows`) tests the same bytes.
+    @Test func rawRoundAgreesWithTheGoAgentFixture() throws {
+        let hex = try String(contentsOf: repoRoot.appendingPathComponent("agent-windows/testdata/rawround.hex"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = AgentMessage.rawRound(seq: 7, target: Self.fixtureTarget, Self.fixtureRound)
+        // The fixture is the frame body.
+        #expect(message.frame.body.map { String(format: "%02x", $0) }.joined() == hex)
+        let bytes = AgentWire.encode(message.frame)
+
+        var reader = AgentWire.Reader(expectMagic: false)
+        let frames = try reader.feed(bytes)
+        guard case let .rawRound(seq, target, round)? = try AgentMessage(frame: frames[0]) else {
+            Issue.record("not a raw round")
+            return
+        }
+        #expect(seq == 7)
+        #expect(target == Self.fixtureTarget)
+        #expect(round == Self.fixtureRound)
     }
 
-    @Test func statusMapping() {
-        let a = IPAddr("10.0.0.1")!
-        #expect(WindowsLink.outcome(status: "Success", from: "10.0.0.1", rttMs: 3) == .reply(from: a, rttMs: 3, kind: .echoReply))
-        #expect(WindowsLink.outcome(status: "TtlExpired", from: "10.0.0.1", rttMs: 3) == .reply(from: a, rttMs: 3, kind: .timeExceeded))
-        #expect(WindowsLink.outcome(status: "TimeExceeded", from: "fe80::1%12", rttMs: 3)
-                == .reply(from: IPAddr("fe80::1")!, rttMs: 3, kind: .timeExceeded))
-        #expect(WindowsLink.outcome(status: "DestinationHostUnreachable", from: "10.0.0.1", rttMs: 3)
-                == .reply(from: a, rttMs: 3, kind: .unreachable(code: 1)))
-        #expect(WindowsLink.outcome(status: "TimedOut", from: "0.0.0.0", rttMs: 3000) == .timeout)
-        #expect(WindowsLink.outcome(status: "PacketTooBig", from: "10.0.0.1", rttMs: 3) == .failed("Windows ping: PacketTooBig"))
-    }
-
-    // MARK: Link
-
-    final class Wire: @unchecked Sendable {
-        let lock = NSLock()
-        var lines: [String] = []
-        func add(_ l: String) { lock.withLock { lines.append(l) } }
-        var all: [String] { lock.withLock { lines } }
-    }
-
-    func request(ttl: Int = 3, proto: ProbeProtocol = .icmp, timeout: Duration = .milliseconds(1500)) -> ProbeRequest {
-        let flow = ProbeFlow(id: UUID(), proto: proto, icmpIdentifier: 1, flowSum: 0, udpPort: 33434)
-        return ProbeRequest(destination: IPAddr("1.1.1.1")!, ttl: ttl, round: 0, sequence: 1, flow: flow,
-                            timeout: timeout, payloadLength: 32)
-    }
-
-    func waitFor(_ cond: () -> Bool) async {
-        let end = Date().addingTimeInterval(5)
-        while !cond(), Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
-    }
-
-    @Test func probeSendsALineAndGetsTheReply() async {
-        let wire = Wire()
-        let link = WindowsLink { wire.add($0) }
-        async let outcome = link.probe(request(ttl: 4))
-        await waitFor { !wire.all.isEmpty }
-        #expect(wire.all == ["P 1 1.1.1.1 4 1500 32"])
-        #expect(link.deliver(.probe(id: 1, status: "TtlExpired", from: "10.0.0.4", rttMs: 7.5)))
-        #expect(await outcome == .reply(from: IPAddr("10.0.0.4")!, rttMs: 7.5, kind: .timeExceeded))
-        #expect(!link.deliver(.log("x")))
-    }
-
-    @Test func noReplyIsNotMeasuredAndCloseEndsTheWait() async {
-        let wire = Wire()
-        let link = WindowsLink { wire.add($0) }
-        link.linkMargin = .milliseconds(50)
-        #expect(await link.probe(request(timeout: .milliseconds(10))) == .failed("no reply from the Windows agent"))
-        async let pending = link.probe(request())
-        await waitFor { wire.all.count == 2 }
-        link.close()
-        #expect(await pending == .notProbed)
-        #expect(await link.probe(request()) == .notProbed)
-    }
-
-    /// The SSH link stops (for example the Mac sleeps or the network breaks): no replies
-    /// come. That is not loss on the path. The round must have no lost hops, so the
-    /// statistics and the alerts do not show a false loss.
-    @Test func noReplyFromTheAgentIsNotLoss() async throws {
-        let link = WindowsLink { _ in }
-        link.linkMargin = .milliseconds(50)
-        var settings = EngineSettings()
-        settings.timeout = 0.05
-        settings.pacingMs = 0
-        let session = TraceSession(config: TargetConfig(host: "1.1.1.1"), prober: link, budget: ResponderBudget(rate: 0),
-                                   settings: settings, address: IPAddr("1.1.1.1")) { _ in }
-        let r = try #require(await session.runRound(index: 0, at: Date()))
-        #expect(!r.hops.contains { $0.status == .lost })
-        #expect(r.destination.status != .lost)
-        #expect(r.destination.status == .failed)
-    }
-
-    @Test func udpIsNotSent() async {
-        let wire = Wire()
-        let link = WindowsLink { wire.add($0) }
-        guard case .failed(let m) = await link.probe(request(proto: .udp)) else { Issue.record("not failed"); return }
-        #expect(m.contains("UDP"))
-        #expect(wire.all.isEmpty)
-    }
-
-    @Test func resolveOnTheAgent() async throws {
-        let wire = Wire()
-        let link = WindowsLink { wire.add($0) }
-        // An IP address needs no lookup.
-        #expect(try await link.resolve("9.9.9.9", family: .auto, current: nil) == IPAddr("9.9.9.9"))
-        async let ip = link.resolve("one.one.one.one", family: .v4, current: nil)
-        await waitFor { !wire.all.isEmpty }
-        #expect(wire.all == ["R 1 one.one.one.one"])
-        link.deliver(.resolved(id: 1, addresses: ["2606:4700::1111", "1.1.1.1"]))
-        #expect(try await ip == IPAddr("1.1.1.1"))
-
-        let bad = Task { try await link.resolve("no.example", family: .auto, current: nil) }
-        await waitFor { wire.all.count == 2 }
-        link.deliver(.resolveError(id: 2, message: "No such host is known"))
-        await #expect(throws: WindowsLink.ResolveError.self) { try await bad.value }
-        await #expect(throws: WindowsLink.ResolveError.self) { try await link.resolve("bad host", family: .auto, current: nil) }
+    @Test func rawRoundWithABadOutcomeIsAnError() {
+        var body = AgentMessage.rawRound(seq: 1, target: Self.fixtureTarget, Self.fixtureRound).frame.body
+        body[32 + 4 + 5 + 1] = 9   // tag of the first outcome
+        #expect(throws: AgentMessage.DecodeError.self) {
+            _ = try AgentMessage(frame: AgentWire.Frame(type: AgentWire.FrameType.rawRound.rawValue, body: body))
+        }
     }
 }
 
-/// Full Windows runs through the fake ssh and the fake PowerShell agent.
+/// The macOS build of the Go agent with a simulated network (`scripts/build-agent-sim.sh`).
+/// Path: TTL 1–3 are routers 10.99.0.<ttl> (rtt = ttl ms), TTL 4 is the destination (5 ms).
+enum SimAgent {
+    static let lock = NSLock()
+    nonisolated(unsafe) static var built: Result<URL, Error>?
+
+    struct BuildError: Error, CustomStringConvertible { var description: String }
+
+    static func binary() throws -> URL {
+        try lock.withLock {
+            if let built { return try built.get() }
+            let r = Result { try build() }
+            built = r
+            return try r.get()
+        }
+    }
+
+    private static func build() throws -> URL {
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("hoptrace-agent-sim-\(UUID().uuidString.prefix(8))")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = ["-lc", "\"$0\" \"$1\"", repoRoot.appendingPathComponent("scripts/build-agent-sim.sh").path, out.path]
+        p.currentDirectoryURL = repoRoot
+        let err = Pipe()
+        p.standardError = err
+        p.standardOutput = err
+        try p.run()
+        let text = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0, FileManager.default.fileExists(atPath: out.path) else {
+            throw BuildError(description: "build-agent-sim.sh failed: \(String(decoding: text, as: UTF8.self))")
+        }
+        return out
+    }
+
+    /// Writes the agent as `hoptrace-agent-windows-x86_64.gz` and `.sha256` into `dir`.
+    static func install(in dir: URL, sha256 override: String? = nil) throws {
+        let exe = try Data(contentsOf: try binary())
+        let gz = try SSHFixture.gzip(data: exe)
+        try gz.write(to: dir.appendingPathComponent("hoptrace-agent-windows-x86_64.gz"))
+        let sha = override ?? SHA256.hash(data: exe).map { String(format: "%02x", $0) }.joined()
+        try (sha + "\n").write(to: dir.appendingPathComponent("hoptrace-agent-windows-x86_64.sha256"), atomically: true, encoding: .utf8)
+    }
+}
+
+/// Full Windows runs through the fake ssh and the simulated Go agent.
 @Suite(.serialized) struct WindowsRunTests {
     typealias Events = RemoteRunTests.Events
 
@@ -175,12 +168,13 @@ import Testing
         var all: [(UUID, SessionEvent)] { lock.withLock { events } }
     }
 
-    func makeRun(_ f: SSHFixture, host: String = "windows.test", targets: [TargetConfig], seen: Seen, e: Events) -> RemoteRun {
+    func makeRun(_ f: SSHFixture, host: String = "windows.test", targets: [TargetConfig], seen: Seen, e: Events,
+                 binaries: URL? = nil) -> RemoteRun {
         var settings = EngineSettings()
         settings.pacingMs = 0
         settings.timeout = 1
         return RemoteRun(host: host, targets: targets, settings: settings,
-                         binaries: AgentBinaries(directory: f.root), runner: f.runner(),
+                         binaries: AgentBinaries(directory: binaries ?? f.root), runner: f.runner(),
                          onEvent: { t, ev in
                              seen.add(t, ev)
                              if case .round(let r) = ev { e.round(t, r) }
@@ -191,6 +185,10 @@ import Testing
     func waitFor(_ cond: () -> Bool, seconds: Double = 20) async {
         let end = Date().addingTimeInterval(seconds)
         while !cond(), Date() < end { try? await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    func runFolders(_ f: SSHFixture) -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: f.root.appendingPathComponent("winruns").path)) ?? []
     }
 
     @Test func detectFindsWindows() async throws {
@@ -215,66 +213,162 @@ import Testing
         #expect(m.contains("FullLanguage"))
     }
 
-    @Test func runResolvesOnTheHostStreamsRoundsAndStops() async throws {
+    @Test func noAgentForTheCPUIsPermanent() async throws {
         let f = try SSHFixture()
+        let empty = f.root.appendingPathComponent("no-agents")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        let end = await makeRun(f, targets: [TargetConfig(host: "1.1.1.1")], seen: Seen(), e: Events(), binaries: empty).run()
+        #expect(end == .failed("There is no agent for Windows x86_64.", permanent: true))
+    }
+
+    @Test func icmpRunInstallsStreamsRoundsStopsAndCleansUp() async throws {
+        let f = try SSHFixture()
+        try SimAgent.install(in: f.root)
         let e = Events(), seen = Seen()
         let t = TargetConfig(host: "example.test", interval: 0.5, family: .v4)
         let run = makeRun(f, targets: [t], seen: seen, e: e)
         let task = Task { await run.run() }
-        await waitFor { e.rounds.count >= 2 }
+        await waitFor { e.rounds.count >= 3 }
+        #expect(runFolders(f).count == 1)
         run.stop()
         let end = await task.value
 
         #expect(end == .ended("Stopped."))
-        #expect(!e.states.contains(.uploading))
+        #expect(e.states.contains(.uploading))
         #expect(e.states.contains(.live))
         #expect(seen.all.contains { if $0.0 == t.id, case .resolved(let ip) = $0.1 { ip == IPAddr("192.0.2.7") } else { false } })
-        let r = try #require(e.rounds.first?.1)
-        #expect(r.destinationTTL == 3)
-        #expect(r.hops.map(\.responder) == [IPAddr("10.0.0.1"), IPAddr("10.0.0.2"), IPAddr("192.0.2.7")])
-        #expect(r.destination.rtt == 5.25)
-        #expect(r.hops[0].rtt == 1.5)
-        // Rounds use the clock of this Mac.
+        // The app makes the records from the raw rounds.
+        let r = try #require(e.rounds.last?.1)
+        #expect(r.destinationTTL == 4)
+        #expect(r.hops.map(\.responder) == [IPAddr("10.99.0.1"), IPAddr("10.99.0.2"), IPAddr("10.99.0.3"), IPAddr("192.0.2.7")])
+        #expect(r.hops[0].rtt == 1)
+        #expect(r.destination.rtt == 5)
+        #expect(r.destination.status == .answered)
+        #expect(!r.destination.unreachable)
         #expect(abs(r.time.timeIntervalSinceNow) < 30)
-        let lines = (try? String(contentsOf: f.root.appendingPathComponent("windows-lines"), encoding: .utf8)) ?? ""
-        #expect(lines.contains("H\n"))
-        #expect(lines.contains("S\n"))
-        #expect(e.log.contains { $0.contains("PowerShell 5.1") })
-        #expect(e.log.contains { $0.contains("cleanup") })
+        #expect(e.rounds.map(\.1.index) == Array(0..<e.rounds.count))
+        #expect(e.log.contains { $0.contains("agent go-") && $0.contains("protocol 1") })
+        #expect(!e.log.contains { $0.contains("warning: the agent binary has SHA-256") })
+        #expect(e.log.contains { $0.contains("cleanup: process") && $0.contains("folder removed") })
+        #expect(runFolders(f).isEmpty)
     }
 
-    @Test func udpTargetGetsAMessage() async throws {
+    @Test func udpRunEndsAtThePortUnreachableOfTheDestination() async throws {
         let f = try SSHFixture()
-        let e = Events(), seen = Seen()
-        let udp = TargetConfig(host: "1.1.1.1", interval: 0.5, proto: .udp)
-        let icmp = TargetConfig(host: "8.8.8.8", interval: 0.5)
-        let run = makeRun(f, targets: [udp, icmp], seen: seen, e: e)
+        try SimAgent.install(in: f.root)
+        let e = Events()
+        let t = TargetConfig(host: "192.0.2.9", interval: 0.5, proto: .udp)
+        let run = makeRun(f, targets: [t], seen: Seen(), e: e)
         let task = Task { await run.run() }
-        await waitFor { e.rounds.contains { $0.0 == icmp.id } }
+        await waitFor { e.rounds.count >= 2 }
         run.stop()
         _ = await task.value
-        let messages = seen.all.compactMap { t, ev -> String? in
-            if t == udp.id, case .resolveFailed(let m) = ev { return m } else { return nil }
-        }
-        #expect(messages.contains { $0.contains("UDP is not available") })
-        #expect(!e.rounds.contains { $0.0 == udp.id })
+        let r = try #require(e.rounds.last?.1)
+        #expect(r.destinationTTL == 4)
+        #expect(r.destination.unreachable)
+        #expect(r.destination.responder == IPAddr("192.0.2.9"))
     }
 
-    @Test func agentEndOfStreamIsAConnectionFailure() async throws {
+    @Test func aChangedTargetStartsANewRoundSeries() async throws {
         let f = try SSHFixture()
+        try SimAgent.install(in: f.root)
+        let e = Events()
+        var t = TargetConfig(host: "192.0.2.10", interval: 0.5)
+        let run = makeRun(f, targets: [t], seen: Seen(), e: e)
+        let task = Task { await run.run() }
+        await waitFor { e.rounds.count >= 3 }
+        let before = e.rounds.count
+        t.interval = 0.6
+        var settings = EngineSettings()
+        settings.pacingMs = 0
+        settings.timeout = 1
+        run.reconfigure(targets: [t], settings: settings)
+        await waitFor { e.rounds.count >= before + 2 }
+        run.stop()
+        _ = await task.value
+        // The agent starts the target again at round 0; the app makes a new builder.
+        let after = e.rounds.dropFirst(before).map(\.1)
+        #expect(after.contains { $0.index == 0 })
+        #expect(after.allSatisfy { $0.destinationTTL == 4 })
+    }
+
+    @Test func aWrongChecksumStopsTheRunAndRemovesTheFolder() async throws {
+        let f = try SSHFixture()
+        try SimAgent.install(in: f.root, sha256: String(repeating: "0", count: 64))
+        let e = Events()
+        let end = await makeRun(f, targets: [TargetConfig(host: "1.1.1.1")], seen: Seen(), e: e).run()
+        guard case let .failed(m, permanent) = end else { Issue.record("not failed: \(end)"); return }
+        #expect(!permanent)
+        #expect(m.contains("SHA-256"))
+        #expect(!e.states.contains(.live))
+        #expect(runFolders(f).isEmpty)
+    }
+
+    @Test func aKilledAgentIsAConnectionFailure() async throws {
+        let f = try SSHFixture()
+        try SimAgent.install(in: f.root)
         let e = Events()
         let run = makeRun(f, targets: [TargetConfig(host: "1.1.1.1", interval: 0.5)], seen: Seen(), e: e)
         let task = Task { await run.run() }
         await waitFor { e.rounds.count >= 1 }
-        // The fake agent stops when its stdin closes: kill its python process.
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        p.arguments = ["-f", f.root.appendingPathComponent("fake-windows.py").path]
+        p.arguments = ["-9", "-f", "hoptrace-agent --stdio --run-id \(run.runID) "]
         try p.run()
         p.waitUntilExit()
         let end = await task.value
         guard case let .failed(_, permanent) = end else { Issue.record("not failed: \(end)"); return }
         #expect(!permanent)
+        #expect(runFolders(f).isEmpty)
+    }
+
+    @Test func sweepRemovesExpiredAndDeadRuns() async throws {
+        let f = try SSHFixture()
+        let runs = f.root.appendingPathComponent("winruns")
+        let future = "99999999999"
+        // Expired; not expired and no agent.pid (an upload can be in progress);
+        // not expired, agent.pid, agent dead (the app stopped without cleanup);
+        // not expired, agent.pid, agent alive; not a run folder.
+        for name in ["r0123-1000", "r0456-\(future)", "r0789-\(future)", "r0abc-\(future)", "notarun"] {
+            try FileManager.default.createDirectory(at: runs.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        for name in ["r0789-\(future)", "r0abc-\(future)"] {
+            try "4242\n".write(to: runs.appendingPathComponent(name).appendingPathComponent("agent.pid"), atomically: true, encoding: .utf8)
+        }
+        let live = Process()
+        live.executableURL = URL(fileURLWithPath: "/bin/bash")
+        live.arguments = ["-c", "exec -a 'hoptrace-agent --stdio --run-id r0abc --run-dir .' sleep 60"]
+        try live.run()
+        defer { live.terminate() }
+        try await Task.sleep(for: .milliseconds(200))
+
+        let report = try await f.runner().sweepWindows(host: "windows.test")
+        #expect(report.removed.sorted() == ["r0123-1000", "r0789-\(future)"])
+        #expect(report.kept == 3)
+        #expect(runFolders(f).sorted() == ["notarun", "r0456-\(future)", "r0abc-\(future)"])
+        #expect(live.isRunning)
+    }
+
+    /// The agent writes `agent.pid` in its run folder, so that the sweep can tell a stopped
+    /// run from an upload in progress.
+    @Test func agentWritesPIDFileInRunFolder() async throws {
+        let f = try SSHFixture()
+        let exe = try Data(contentsOf: try SimAgent.binary())
+        let sha = SHA256.hash(data: exe).map { String(format: "%02x", $0) }.joined()
+        let r = f.runner()
+        let id = "r00aa11bb22cc"
+        let expiry = Int(Date().timeIntervalSince1970) + 600
+        let name = try await r.installWindows(host: "windows.test", runID: id, expiry: expiry,
+                                              gzipData: try SSHFixture.gzip(data: exe), sha256: sha)
+        let agent = try r.startWindows(host: "windows.test", runName: name, runID: id, lease: 30, maxDuration: 60)
+        defer { agent.terminate() }
+        let pidFile = f.root.appendingPathComponent("winruns").appendingPathComponent(name).appendingPathComponent("agent.pid")
+        var text = ""
+        for _ in 0..<50 where text.isEmpty {
+            text = (try? String(contentsOf: pidFile, encoding: .utf8)) ?? ""
+            if text.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        #expect(Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0 > 0)
     }
 }
 #endif

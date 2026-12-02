@@ -486,16 +486,24 @@ struct CompareRow: View {
         let series = detail.series.first { $0.kind == .destination }
         let who = target.sourceName ?? "This Mac"
         let addr = series?.address?.description ?? target.address?.description ?? target.config.host
-        LatencyChart(title: "\(who) · \(addr)", kind: .destination, buckets: series?.buckets ?? [],
-                     from: main.from, to: main.to, routeChanges: detail.routeChanges, focus: main.focus,
-                     settings: settings, onFocus: { main.focus = $0 }, onPoint: { main.focus(around: $0) }, onPin: nil)
-            .onAppear { sync(force: true) }
-            .onChange(of: target.revision) { sync(force: false) }
-            .onChange(of: main.range) { sync(force: true) }
-            .onChange(of: main.frozenAt) { sync(force: true) }
-            .onChange(of: main.focus) { sync(force: true) }
-            .onChange(of: main.to) { sync(force: false) }
-            .onChange(of: settings) { sync(force: true) }
+        let active = target.config.sourceID.map { id in model.sources.first { $0.id == id }?.active ?? false }
+        Group {
+            if CompareRule.shows(isMain: isMain, sourceActive: active, buckets: series?.buckets ?? []) {
+                LatencyChart(title: "\(who) · \(addr)", kind: .destination, buckets: series?.buckets ?? [],
+                             from: main.from, to: main.to, routeChanges: detail.routeChanges, focus: main.focus,
+                             settings: settings, onFocus: { main.focus = $0 }, onPoint: { main.focus(around: $0) }, onPin: nil)
+            } else {
+                // Hidden, but it stays in the view so that it loads its data when the range changes.
+                Color.clear.frame(height: 0)
+            }
+        }
+        .onAppear { sync(force: true) }
+        .onChange(of: target.revision) { sync(force: false) }
+        .onChange(of: main.range) { sync(force: true) }
+        .onChange(of: main.frozenAt) { sync(force: true) }
+        .onChange(of: main.focus) { sync(force: true) }
+        .onChange(of: main.to) { sync(force: false) }
+        .onChange(of: settings) { sync(force: true) }
     }
 
     private func sync(force: Bool) {

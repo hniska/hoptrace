@@ -146,24 +146,24 @@ final class DetailModel {
             let stats = Stats.compute(tableWindow, settings: attrSettings)
             var series = [TimelineSeries(id: "destination", kind: .destination, ttl: shown.last?.destinationTTL,
                                          address: shown.last?.target,
-                                         buckets: Stats.timeline(shown, from: start, to: end, buckets: buckets) { $0.destination })]
+                                         buckets: Stats.timeline(shown, from: start, to: end, buckets: buckets, aligned: true) { $0.destination })]
             func ttl(of ip: IPAddr) -> Int? {
                 stats.sections.lazy.flatMap(\.rows).first { $0.primary == ip }?.ttl
             }
             for ip in pinned {
                 let select = Stats.hopSelector(responder: ip, rounds: shown)
                 series.append(TimelineSeries(id: "pin-\(ip)", kind: .pinned, ttl: ttl(of: ip), address: ip,
-                                             buckets: Stats.timeline(shown, from: start, to: end, buckets: buckets, select: select)))
+                                             buckets: Stats.timeline(shown, from: start, to: end, buckets: buckets, aligned: true, select: select)))
             }
             if let row, !row.isDestination, row.primary.map({ !pinned.contains($0) }) ?? true {
                 let ttl = row.ttl
                 let responder = row.primary
                 let b: [Stats.Bucket]
                 if let responder {
-                    b = Stats.timeline(shown, from: start, to: end, buckets: buckets,
+                    b = Stats.timeline(shown, from: start, to: end, buckets: buckets, aligned: true,
                                        select: Stats.hopSelector(responder: responder, rounds: shown))
                 } else {
-                    b = Stats.timeline(shown, from: start, to: end, buckets: buckets) { r in
+                    b = Stats.timeline(shown, from: start, to: end, buckets: buckets, aligned: true) { r in
                         guard ttl <= r.hops.count, r.destinationTTL.map({ ttl < $0 }) ?? true else { return nil }
                         return r.hops[ttl - 1]
                     }

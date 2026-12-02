@@ -11,7 +11,14 @@ import Foundation
 /// agent (stdin) has no magic value. After that, all data is in frames:
 /// `type u8 | length u32 little-endian | body`. A frame of an unknown type is skipped.
 ///
-/// `round` and `routeChange` bodies are binary; all other bodies are JSON.
+/// `round`, `routeChange` and `rawRound` bodies are binary; all other bodies are JSON.
+///
+/// `rawRound` comes from the Windows agent (`agent-windows`), which runs the rounds but does
+/// not make the records: the app makes them with `RoundBuilder`. Body:
+/// `header | index u32 | destination addr | count u8 | count × outcome`, with
+/// addr = `length u8 (4 or 16) | bytes` and outcome = `tag u8` then: 0 timeout, 1 not probed,
+/// 2 failed `length u16 | UTF-8`, 3 echo reply `addr | rtt f64 (ms)`, 4 time exceeded
+/// `addr | rtt f64`, 5 unreachable `code u8 | addr | rtt f64`. Outcome i is for TTL i + 1.
 public enum AgentWire {
     public static let magic: [UInt8] = Array("HOPTRC01".utf8)
     public static let maxFrameLength = 1 << 20
@@ -19,7 +26,7 @@ public enum AgentWire {
 
     public enum FrameType: UInt8, Sendable {
         case hello = 1, helloReply, config, configApplied, round, routeChange, event, gap
-        case timeProbe, timeReply, ping, stop, bye
+        case timeProbe, timeReply, ping, stop, bye, rawRound
     }
 
     public struct Frame: Equatable, Sendable {
@@ -237,6 +244,23 @@ public struct AgentBye: Codable, Equatable, Sendable {
     }
 }
 
+/// The outcomes of one round, before the app makes the record (Windows agent).
+public struct AgentRawRound: Equatable, Sendable {
+    public var index: Int
+    /// Agent clock.
+    public var time: Date
+    public var destination: IPAddr
+    /// Index = TTL - 1.
+    public var outcomes: [ProbeOutcome]
+
+    public init(index: Int, time: Date, destination: IPAddr, outcomes: [ProbeOutcome]) {
+        self.index = index
+        self.time = time
+        self.destination = destination
+        self.outcomes = outcomes
+    }
+}
+
 public enum AgentMessage: Sendable {
     case hello(AgentHello)
     case helloReply(AgentHelloReply)
@@ -245,6 +269,7 @@ public enum AgentMessage: Sendable {
     /// Sequence number, target id, round (its `time` is agent clock).
     case round(seq: UInt64, target: UUID, RoundRecord)
     case routeChange(seq: UInt64, target: UUID, RouteChange)
+    case rawRound(seq: UInt64, target: UUID, AgentRawRound)
     case event(AgentEvent)
     case gap(AgentGap)
     case timeProbe(AgentTimeProbe)
@@ -289,6 +314,31 @@ public enum AgentMessage: Sendable {
             w.blob(Array(RoundCodec.encodeHops(c.oldHops)))
             w.blob(Array(RoundCodec.encodeHops(c.newHops)))
             return AgentWire.Frame(type: AgentWire.FrameType.routeChange.rawValue, body: w.out)
+        case let .rawRound(seq, target, r):
+            var w = BinaryWriter()
+            w.header(seq: seq, target: target, time: r.time)
+            w.u32(UInt32(truncatingIfNeeded: r.index))
+            w.addr(r.destination)
+            w.bytes([UInt8(min(r.outcomes.count, 255))])
+            for o in r.outcomes.prefix(255) {
+                switch o {
+                case .timeout: w.bytes([0])
+                case .notProbed: w.bytes([1])
+                case .failed(let m):
+                    let text = Array(m.utf8.prefix(1000))
+                    w.bytes([2, UInt8(text.count & 0xff), UInt8(text.count >> 8)])
+                    w.bytes(text)
+                case let .reply(from, rtt, kind):
+                    switch kind {
+                    case .echoReply: w.bytes([3])
+                    case .timeExceeded: w.bytes([4])
+                    case .unreachable(let code): w.bytes([5, code])
+                    }
+                    w.addr(from)
+                    w.u64(rtt.bitPattern)
+                }
+            }
+            return AgentWire.Frame(type: AgentWire.FrameType.rawRound.rawValue, body: w.out)
         }
     }
 
@@ -336,6 +386,32 @@ public enum AgentMessage: Sendable {
             } catch {
                 throw DecodeError.badBody("routeChange: \(error)")
             }
+        case .rawRound:
+            var r = BinaryReader(frame.body)
+            let (seq, target, time) = try r.header()
+            let index = Int(try r.u32())
+            let dest = try r.addr()
+            let count = Int(try r.u8())
+            var outcomes: [ProbeOutcome] = []
+            outcomes.reserveCapacity(count)
+            for _ in 0..<count {
+                let tag = try r.u8()
+                switch tag {
+                case 0: outcomes.append(.timeout)
+                case 1: outcomes.append(.notProbed)
+                case 2:
+                    let n = Int(try r.u8()) | Int(try r.u8()) << 8
+                    outcomes.append(.failed(String(decoding: try r.take(n), as: UTF8.self)))
+                case 3, 4, 5:
+                    let kind: ICMPMessage.Kind = tag == 3 ? .echoReply : tag == 4 ? .timeExceeded : .unreachable(code: try r.u8())
+                    let from = try r.addr()
+                    let rtt = Double(bitPattern: try r.u64())
+                    guard rtt.isFinite, rtt >= 0 else { throw DecodeError.badBody("rawRound: bad rtt") }
+                    outcomes.append(.reply(from: from, rttMs: rtt, kind: kind))
+                default: throw DecodeError.badBody("rawRound: unknown outcome \(tag)")
+                }
+            }
+            self = .rawRound(seq: seq, target: target, AgentRawRound(index: index, time: time, destination: dest, outcomes: outcomes))
         }
     }
 }
@@ -359,6 +435,11 @@ private struct BinaryWriter {
         u32(UInt32(b.count))
         out += b
     }
+    mutating func addr(_ a: IPAddr) {
+        let b = a.bytes
+        out.append(UInt8(b.count))
+        out += b
+    }
 }
 
 private struct BinaryReader {
@@ -378,6 +459,11 @@ private struct BinaryReader {
     mutating func u64() throws -> UInt64 { try take(8).reversed().reduce(0) { $0 << 8 | UInt64($1) } }
     mutating func blob() throws -> [UInt8] { Array(try take(Int(try u32()))) }
     mutating func rest() -> [UInt8] { Array(data[pos...]) }
+    mutating func addr() throws -> IPAddr {
+        let n = Int(try u8())
+        guard n == 4 || n == 16 else { throw AgentMessage.DecodeError.badBody("bad address length \(n)") }
+        return IPAddr(bytes: try take(n))
+    }
 
     mutating func header() throws -> (UInt64, UUID, Date) {
         let seq = try u64()

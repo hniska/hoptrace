@@ -387,22 +387,34 @@ public enum Stats {
 
     /// Buckets results of one hop over [from, to). `select` returns the hop result of a
     /// round, or nil when the round has no result for that hop (not counted at all).
+    ///
+    /// `aligned`: the bucket edges are at multiples of the bucket width (Unix time), not at
+    /// `from`. Then a bucket has the same rounds when the window moves (Live), so the graph
+    /// does not change its shape at each refresh. The first and the last bucket are cut to
+    /// [from, to), and there can be one bucket more than `n`.
     public static func timeline(_ rounds: some Collection<RoundRecord>, from: Date, to: Date, buckets n: Int,
-                                select: (RoundRecord) -> HopResult?) -> [Bucket] {
+                                aligned: Bool = false, select: (RoundRecord) -> HopResult?) -> [Bucket] {
         let n = Swift.max(1, n)
         let span = to.timeIntervalSince(from)
         guard span > 0 else { return [] }
         let width = span / Double(n)
-        var mins = [Double](repeating: .infinity, count: n)
-        var maxs = [Double](repeating: -.infinity, count: n)
-        var sums = [Double](repeating: 0, count: n)
-        var answered = [Int](repeating: 0, count: n)
-        var sent = [Int](repeating: 0, count: n)
-        var lost = [Int](repeating: 0, count: n)
+        // Grid index of the first bucket (aligned), and the bucket count.
+        let k0 = aligned ? (from.timeIntervalSince1970 / width).rounded(.down) : 0
+        let count = aligned ? Swift.max(1, Int((to.timeIntervalSince1970 / width).rounded(.up) - k0)) : n
+        func index(_ time: Date) -> Int {
+            let i = aligned ? Int(time.timeIntervalSince1970 / width - k0) : Int(time.timeIntervalSince(from) / width)
+            return Swift.min(count - 1, Swift.max(0, i))
+        }
+        var mins = [Double](repeating: .infinity, count: count)
+        var maxs = [Double](repeating: -.infinity, count: count)
+        var sums = [Double](repeating: 0, count: count)
+        var answered = [Int](repeating: 0, count: count)
+        var sent = [Int](repeating: 0, count: count)
+        var lost = [Int](repeating: 0, count: count)
         for r in rounds {
             let t = r.time.timeIntervalSince(from)
             guard t >= 0, t < span, let h = select(r) else { continue }
-            let b = Swift.min(n - 1, Int(t / width))
+            let b = index(r.time)
             switch h.status {
             case .answered:
                 guard let v = h.rtt.map(Double.init) else { continue }
@@ -418,14 +430,23 @@ public enum Stats {
                 continue
             }
         }
-        return (0..<n).map { i in
-            let s = from.addingTimeInterval(Double(i) * width)
-            return Bucket(start: s, end: s.addingTimeInterval(width),
+        let all = (0..<count).map { i in
+            let s: Date, e: Date
+            if aligned {
+                s = Swift.max(from, Date(timeIntervalSince1970: (k0 + Double(i)) * width))
+                e = Swift.min(to, Date(timeIntervalSince1970: (k0 + Double(i) + 1) * width))
+            } else {
+                s = from.addingTimeInterval(Double(i) * width)
+                e = s.addingTimeInterval(width)
+            }
+            return Bucket(start: s, end: e,
                           min: answered[i] > 0 ? mins[i] : nil,
                           avg: answered[i] > 0 ? sums[i] / Double(answered[i]) : nil,
                           max: answered[i] > 0 ? maxs[i] : nil,
                           sent: sent[i], lost: lost[i])
         }
+        // A rounding error can add an empty bucket at `to`.
+        return aligned ? all.filter { $0.end > $0.start } : all
     }
 
     /// Selects the result of the hop where `responder` answers, for `timeline`.

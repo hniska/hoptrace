@@ -21,14 +21,8 @@ public actor TraceSession {
     public private(set) var address: IPAddr?
     private var roundIndex = 0
     private var sequence = UInt16.random(in: 0...UInt16.max)
-    private var tracker: RouteTracker
-
-    // Path length state (see probeLimit()).
-    private(set) var knownDestinationTTL: Int?
-    private var lastAnsweredTTL = 0
-    private(set) var discovery = true
-    private var lastDiscovery = Date.distantPast
-    private var roundsWithoutDestination = 0
+    /// Path length state, expected path and the change from outcomes to records.
+    private var builder: RoundBuilder
 
     private var loop: Task<Void, Never>?
     /// Rounds in progress (non-serial mode), by round index.
@@ -37,7 +31,6 @@ public actor TraceSession {
     private var stopped = false
     /// Counts stop() calls. A round that started before a stop() must not report.
     private var generation = 0
-    private var lastSendError: String?
 
     public init(config: TargetConfig, prober: Prober, budget: ResponderBudget, settings: EngineSettings,
                 address: IPAddr? = nil,
@@ -50,7 +43,7 @@ public actor TraceSession {
         self.settings = settings
         self.address = address
         self.emit = emit
-        self.tracker = RouteTracker(confirmRounds: settings.routeConfirmRounds)
+        self.builder = RoundBuilder(confirmRounds: settings.routeConfirmRounds)
     }
 
     public func start() {
@@ -79,7 +72,7 @@ public actor TraceSession {
 
     public func update(settings: EngineSettings) {
         self.settings = settings
-        tracker.confirmRounds = settings.routeConfirmRounds
+        builder.setConfirmRounds(settings.routeConfirmRounds)
     }
 
     // MARK: Loop
@@ -122,9 +115,7 @@ public actor TraceSession {
             if ip != address {
                 if address != nil {
                     // New address: the path is unknown again.
-                    tracker = RouteTracker(confirmRounds: settings.routeConfirmRounds)
-                    knownDestinationTTL = nil
-                    discovery = true
+                    builder.addressChanged(confirmRounds: settings.routeConfirmRounds)
                 }
                 address = ip
                 send(.resolved(ip))
@@ -136,10 +127,7 @@ public actor TraceSession {
 
     /// TTLs to probe in the next round.
     func probeLimit() -> Int {
-        let cap = config.proto == .udp ? min(settings.maxHops, Packets.udpMaxTTL) : settings.maxHops
-        if discovery { return cap }
-        if let d = knownDestinationTTL { return min(cap, d) }
-        return min(cap, max(lastAnsweredTTL + 3, 4))
+        builder.probeLimit(proto: config.proto, settings: settings)
     }
 
     // MARK: Round
@@ -150,15 +138,15 @@ public actor TraceSession {
         guard !stopped, let dest = address else { return nil }
         let startGeneration = generation
         let limit = probeLimit()
-        if discovery { lastDiscovery = time }
+        builder.roundStarted(at: time)
         let seqBase = sequence
         sequence &+= UInt16(limit)
         let pacing = settings.pacingMs
         let timeout = Duration.milliseconds(Int(settings.timeout * 1000))
         let flow = config.flow
         let payload = config.payloadLength
-        let knownDest = knownDestinationTTL
-        let expected = (1...limit).map { tracker.responder(atTTL: $0) }
+        let knownDest = builder.knownDestinationTTL
+        let expected = (1...limit).map { builder.expectedResponder(atTTL: $0) }
         let budget = self.budget
         let prober = self.prober
 
@@ -184,67 +172,8 @@ public actor TraceSession {
     }
 
     private func finish(index: Int, time: Date, destination dest: IPAddr, outcomes: [ProbeOutcome]) -> RoundRecord {
-        var results: [HopResult] = []
-        results.reserveCapacity(outcomes.count)
-        var destTTL: Int?
-        for (i, o) in outcomes.enumerated() {
-            switch o {
-            case let .reply(from, rtt, kind):
-                var unreachable = false
-                var isDest = false
-                switch kind {
-                case .echoReply: isDest = true
-                case .unreachable: unreachable = true; isDest = from == dest
-                case .timeExceeded: break
-                }
-                results.append(HopResult(status: .answered, responder: from, rtt: Float(rtt), unreachable: unreachable))
-                if isDest && destTTL == nil { destTTL = i + 1 }
-            case .timeout: results.append(.lost)
-            case .notProbed: results.append(.notProbed)
-            case .failed: results.append(HopResult(status: .failed))
-            }
-        }
-
-        // Report send errors once, and report when they stop.
-        let failure = outcomes.lazy.compactMap { o -> String? in if case .failed(let m) = o { return m } else { return nil } }.first
-        let anyReply = outcomes.contains { if case .reply = $0 { return true } else { return false } }
-        if failure != lastSendError, failure != nil || anyReply {
-            lastSendError = failure
-            send(.sendError(failure))
-        }
-
-        let hops = destTTL.map { Array(results.prefix($0)) } ?? results
-        // No reply from the destination: it is lost, unless the probe that had to reach it
-        // (the highest TTL) was never sent. Then nothing was measured.
-        let lastNotSent = outcomes.last.map { if case .failed = $0 { true } else { false } } ?? false
-        let destination = destTTL.map { results[$0 - 1] } ?? (lastNotSent ? HopResult(status: .failed) : .lost)
-
-        // Path length state.
-        if let answered = hops.lastIndex(where: { $0.status == .answered }) { lastAnsweredTTL = answered + 1 }
-        if let d = destTTL {
-            knownDestinationTTL = d
-            discovery = false
-            roundsWithoutDestination = 0
-        } else {
-            roundsWithoutDestination += 1
-            if let k = knownDestinationTTL, k <= results.count, results[k - 1].status == .answered,
-               results[k - 1].responder != dest, !results[k - 1].unreachable {
-                // Time Exceeded at the old destination TTL: the path became longer.
-                discovery = true
-            } else if discovery {
-                discovery = false
-            }
-            if roundsWithoutDestination >= settings.silentAfterRounds { knownDestinationTTL = nil }
-            if knownDestinationTTL == nil, time.timeIntervalSince(lastDiscovery) >= settings.rediscoverySeconds {
-                discovery = true
-            }
-        }
-
-        let change = tracker.observe(RouteTracker.Route(hops: hops.map(\.responder), reachedDestination: destTTL != nil), at: time)
-        let record = RoundRecord(index: index, time: time, hops: hops, destination: destination,
-                                 destinationTTL: destTTL, routeID: tracker.currentID, target: dest)
-        if let change { send(.routeChange(change)) }
-        send(.round(record))
+        let (record, events) = builder.finish(index: index, time: time, destination: dest, outcomes: outcomes, settings: settings)
+        for e in events { send(e) }
         return record
     }
 }

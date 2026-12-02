@@ -68,10 +68,7 @@ struct RemoteHostSheet: View {
                 Picker("Protocol", selection: $proto) {
                     Text("ICMP").tag(ProbeProtocol.icmp)
                         .disabled(info?.icmpPermitted == false)
-                    // Windows hosts have no UDP probes (the agent uses the .NET Ping class).
-                    if info?.isWindows != true {
-                        Text("UDP").tag(ProbeProtocol.udp)
-                    }
+                    Text("UDP").tag(ProbeProtocol.udp)
                 }
                 .pickerStyle(.segmented)
                 .help("Probe protocol of the targets on the remote host")
@@ -154,7 +151,7 @@ struct RemoteHostSheet: View {
                             }
                             GridRow {
                                 Text("Agent").foregroundStyle(.secondary)
-                                Text("PowerShell script, nothing on disk")
+                                Text("Program in the user folder, removed after the run")
                             }
                         } else {
                             GridRow { Text("OS").foregroundStyle(.secondary); Text("\(info.os) \(info.osVersion)") }
@@ -167,8 +164,8 @@ struct RemoteHostSheet: View {
                         }
                     }
                     .font(.callout)
-                    if info.isWindows, problem == nil {
-                        Label("Windows hosts use only ICMP. PowerShell measures the times: single values can be some milliseconds too high.",
+                    if info.isWindows, problem == nil, proto == .udp {
+                        Label("UDP on Windows needs a firewall that lets ICMP error messages in (Time Exceeded, Port Unreachable). If not, all hops show loss.",
                               systemImage: "info.circle")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -226,7 +223,7 @@ struct RemoteHostSheet: View {
                 let result = try await SSHRunner().detect(host: h)
                 guard !Task.isCancelled, h == hostTrimmed else { return }
                 info = result
-                if result.isWindows { proto = .icmp } else if !result.icmpPermitted { proto = .udp }
+                if !result.icmpPermitted { proto = .udp }
             } catch let e as SSHError {
                 guard !Task.isCancelled, h == hostTrimmed else { return }
                 error = e.message
@@ -241,7 +238,7 @@ struct RemoteHostSheet: View {
     private func start() {
         let configs = model.localTargets.filter { selected.contains($0.id) }.map(\.config)
         let until = duration.seconds.map { Date().addingTimeInterval($0) }
-        let chosen: ProbeProtocol = info?.isWindows == true ? .icmp : info?.icmpPermitted == false ? .udp : proto
+        let chosen: ProbeProtocol = info?.icmpPermitted == false ? .udp : proto
         model.startSource(name: name.trimmingCharacters(in: .whitespaces).isEmpty ? hostTrimmed : name.trimmingCharacters(in: .whitespaces),
                           host: hostTrimmed, targets: configs, until: until, proto: chosen)
         dismiss()

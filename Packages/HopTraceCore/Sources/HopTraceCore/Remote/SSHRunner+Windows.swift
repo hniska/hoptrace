@@ -19,46 +19,57 @@ extension SSHRunner {
     }
 
     /// Run a PowerShell script through the stub. Returns the output after the marker.
-    func runWindowsScript(host: String, script: (String) -> String, what: String) async throws -> [String: String] {
+    func runWindowsScript(host: String, script: (String) -> String, data: [String] = [],
+                          what: String) async throws -> String {
         let marker = Self.makeMarker()
         let r = try await execute(host: host, remoteCommand: WindowsAgent.command(tag: "script"),
-                                  stdin: WindowsAgent.payload(script: script(marker)))
+                                  stdin: WindowsAgent.payload(script: script(marker), data: data))
         guard let body = Self.parseOutput(r.stdout, marker: marker) else {
-            let why = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)
+            let why = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)
             throw SSHError(kind: .noMarker, message: "\(what) failed on \(host) (exit \(r.status)). \(why)")
         }
-        return Self.keyValues(body)
+        return body
     }
 
-    /// Start the PowerShell agent. The returned process has the script on its stdin already.
-    /// `expiry` (Unix seconds) goes into the command line for the sweep of a later run.
-    public func startWindows(host: String, runID: String, lease: Int, maxDuration: Int, expiry: Int) throws -> AgentProcess {
+    /// Writes the agent to the folder of the run and checks its SHA-256.
+    /// Returns the folder name (`WindowsAgent.runName`).
+    public func installWindows(host: String, runID: String, expiry: Int, gzipData: Data, sha256: String) async throws -> String {
         let id = try RemoteSafe.word(runID, what: "run id")
-        guard lease > 0, maxDuration > 0, expiry > 0 else { throw RemoteSafe.invalid("number", "\(lease) \(maxDuration)") }
-        let cmd = WindowsAgent.command(tag: WindowsAgent.agentTag(runID: id, expiry: expiry))
-        let agent = try AgentProcess(executable: sshPath, arguments: try arguments(host: host, remoteCommand: cmd))
-        try agent.write(WindowsAgent.payload(script: WindowsAgent.agentScript(runID: id, lease: lease, maxDuration: maxDuration)))
-        return agent
-    }
-
-    /// Stop the agent of this run if it still runs. There is no directory to remove.
-    @discardableResult
-    public func cleanupWindows(host: String, runID: String) async throws -> CleanupReport {
-        let id = try RemoteSafe.word(runID, what: "run id")
-        let kv = try await runWindowsScript(host: host, script: { WindowsAgent.cleanupScript(marker: $0, runID: id) },
-                                            what: "Cleanup")
-        let killed = Int(kv["killed"] ?? "") ?? 0
-        return CleanupReport(process: killed > 0 ? .killed : .notRunning, directoryRemoved: true)
-    }
-
-    /// Stop old agents whose expiry time passed (clock of the host).
-    public func sweepWindows(host: String) async throws -> SweepReport {
-        let marker = Self.makeMarker()
-        let r = try await execute(host: host, remoteCommand: WindowsAgent.command(tag: "script"),
-                                  stdin: WindowsAgent.payload(script: WindowsAgent.sweepScript(marker: marker)))
-        guard let body = Self.parseOutput(r.stdout, marker: marker) else {
-            throw SSHError(kind: .noMarker, message: "Sweep failed on \(host) (exit \(r.status)).")
+        guard expiry > 0 else { throw RemoteSafe.invalid("number", "\(expiry)") }
+        let name = WindowsAgent.runName(runID: id, expiry: expiry)
+        let body = try await runWindowsScript(host: host, script: { WindowsAgent.installScript(marker: $0, runName: name) },
+                                              data: WindowsAgent.uploadLines(gzipData), what: "Upload")
+        let got = Self.keyValues(body)["sha"] ?? ""
+        guard got == sha256.lowercased() else {
+            _ = try? await cleanupWindows(host: host, runName: name, runID: id)
+            throw SSHError(kind: .noMarker, message: "Upload to \(host) failed: the agent has SHA-256 \(got.isEmpty ? "(none)" : got), expected \(sha256).")
         }
+        return name
+    }
+
+    /// Start the agent of a run.
+    public func startWindows(host: String, runName: String, runID: String, lease: Int, maxDuration: Int) throws -> AgentProcess {
+        let id = try RemoteSafe.word(runID, what: "run id")
+        let name = try RemoteSafe.word(runName, what: "run folder")
+        guard lease > 0, maxDuration > 0 else { throw RemoteSafe.invalid("number", "\(lease) \(maxDuration)") }
+        let cmd = WindowsAgent.startCommand(runName: name, runID: id, lease: lease, maxDuration: maxDuration)
+        return try AgentProcess(executable: sshPath, arguments: try arguments(host: host, remoteCommand: cmd))
+    }
+
+    /// Stop the agent of this run if it still runs, and remove the folder of the run.
+    @discardableResult
+    public func cleanupWindows(host: String, runName: String, runID: String) async throws -> CleanupReport {
+        let id = try RemoteSafe.word(runID, what: "run id")
+        let name = try RemoteSafe.word(runName, what: "run folder")
+        let kv = Self.keyValues(try await runWindowsScript(
+            host: host, script: { WindowsAgent.cleanupScript(marker: $0, runName: name, runID: id) }, what: "Cleanup"))
+        let killed = Int(kv["killed"] ?? "") ?? 0
+        return CleanupReport(process: killed > 0 ? .killed : .notRunning, directoryRemoved: kv["removed"] == "1")
+    }
+
+    /// Stop the agents and remove the folders of old runs whose expiry passed (clock of the host).
+    public func sweepWindows(host: String) async throws -> SweepReport {
+        let body = try await runWindowsScript(host: host, script: { WindowsAgent.sweepScript(marker: $0) }, what: "Sweep")
         let removed = body.components(separatedBy: "\n").compactMap { l -> String? in
             l.hasPrefix("removedDir=") ? String(l.dropFirst("removedDir=".count)) : nil
         }

@@ -122,6 +122,35 @@ import Testing
         #expect(b[1].min == 2 && b[1].max == 3)
     }
 
+    /// Reported bug: in Live the graph changed shape at each refresh, and its y scale jumped,
+    /// because the bucket edges moved with the window. A bucket that is complete in two
+    /// windows must have the same values in both.
+    @Test func liveBucketsDoNotChangeWhenTheWindowMoves() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000.3)
+        let rounds = (0..<400).map { i -> RoundRecord in
+            var r = makeRound(i, hops: [("9.9.9.9", Double(10 + (i * 7) % 23))], start: base)
+            r.time = base.addingTimeInterval(Double(i) * 2.5 + Double(i % 3) * 0.05)
+            r.destination = r.hops[0]
+            return r
+        }
+        let range = 600.0, n = 240
+        let end1 = base.addingTimeInterval(900)
+        let end2 = end1.addingTimeInterval(0.9)   // the next refresh
+        let a = Self.liveTimeline(rounds, from: end1.addingTimeInterval(-range), to: end1, buckets: n)
+        let b = Self.liveTimeline(rounds, from: end2.addingTimeInterval(-range), to: end2, buckets: n)
+        // Full buckets in both windows (the edge buckets are cut to the window).
+        let width = range / Double(n)
+        let inBoth = a.filter {
+            $0.start >= end2.addingTimeInterval(-range) && $0.end <= end1 && $0.end.timeIntervalSince($0.start) > width - 1e-6
+        }
+        #expect(inBoth.count > n - 3)
+        #expect(inBoth.allSatisfy { b.contains($0) })
+    }
+
+    static func liveTimeline(_ rounds: [RoundRecord], from: Date, to: Date, buckets: Int) -> [Stats.Bucket] {
+        Stats.timeline(rounds, from: from, to: to, buckets: buckets, aligned: true) { $0.destination }
+    }
+
     @Test func status() {
         let now = Date(timeIntervalSince1970: 1_000_000 + 100)
         let ok = (0..<20).map { makeRound($0, hops: [("9.9.9.9", 10)]) }

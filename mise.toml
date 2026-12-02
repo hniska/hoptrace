@@ -1,5 +1,6 @@
 [tools]
 xcodegen = "latest"
+go = "1.26.6"
 
 [tasks.gen]
 description = "Generate the Xcode project"
@@ -29,5 +30,14 @@ description = "Run the core unit tests on Linux in Docker on $HOPTRACE_LINUX_HOS
 run = "scripts/linux-swift.sh test"
 
 [tasks.agents]
-description = "Build the Linux agents (x86_64, aarch64) into build/agents on $HOPTRACE_LINUX_HOST"
-run = "scripts/build-agents.sh"
+description = "Build the Linux agents (on $HOPTRACE_LINUX_HOST) and the Windows agents (Go, on this Mac) into build/agents"
+run = ["scripts/build-agents.sh", "scripts/build-windows-agent.sh"]
+
+[tasks.agents-windows]
+description = "Build the Windows agents (x86_64, aarch64) into build/agents"
+run = "scripts/build-windows-agent.sh"
+
+[tasks.test-go]
+description = "Run the tests of the Windows agent (Go)"
+dir = "agent-windows"
+run = "go test ./..."

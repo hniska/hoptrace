@@ -38,7 +38,7 @@ final class SSHFixture: @unchecked Sendable {
       noisy.test) echo "Welcome to the fake host"; echo "last login: never";;
       windows*.test)
         case "$*" in
-          powershell*) exec python3 "$(dirname "$0")/fake-windows.py" "$host" "$*";;
+          powershell*|"cd /d "*) exec python3 "$(dirname "$0")/fake-windows.py" "$host" "$*";;
           *) cat > /dev/null; echo "'$1' is not recognized as an internal or external command," >&2; exit 1;;
         esac;;
     esac
@@ -73,14 +73,20 @@ final class SSHFixture: @unchecked Sendable {
         try Self.fakeWindows.write(to: root.appendingPathComponent("fake-windows.py"), atomically: true, encoding: .utf8)
     }
 
-    /// Fake Windows host: `powershell` with the detect command, or with the stub and a
-    /// script on stdin. The agent replies as the PowerShell agent does. Path: TTL 1 and 2
-    /// are routers 10.0.0.<ttl>, TTL 3 is the destination. `example.test` is 192.0.2.7.
-    /// Host `windows-clm.test` reports Constrained Language Mode.
+    /// Fake Windows host. Commands:
+    /// - `powershell` with the detect command: prints the detect values.
+    /// - `powershell` with the stub and a script on stdin: install (base64 gzip lines until
+    ///   `END`, written to `winruns/<run>/hoptrace-agent`), cleanup or sweep.
+    /// - `cd /d "%LOCALAPPDATA%\HopTrace\runs\<run>" && .\hoptrace-agent.exe <args>`: runs
+    ///   the installed program with the arguments (the tests install the simulated Go agent).
+    /// Host `windows-clm.test` reports Constrained Language Mode. Each command line is
+    /// added to `windows-commands`.
     static let fakeWindows = #"""
-    import os, re, sys
+    import base64, gzip, hashlib, os, re, shutil, signal, subprocess, sys, time
     host, cmd = sys.argv[1], sys.argv[2]
-    log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows-lines")
+    root = os.path.dirname(os.path.abspath(__file__))
+    runs = os.path.join(root, "winruns")
+    with open(os.path.join(root, "windows-commands"), "a") as f: f.write(cmd + "\n")
     m = re.search(r"Write-Output (HOPTRACE-MARKER-[0-9A-Fa-f]+) os=Windows cmd=%OS%", cmd)
     if m:
         print("noise before the marker")
@@ -88,31 +94,57 @@ final class SSHFixture: @unchecked Sendable {
         print("\n".join([m.group(1), "os=Windows", "cmd=Windows_NT", "lang=" + lang, "ps=5.1.26100.1",
                          "cpu=AMD64", "osVersion=10.0.26200", "osName=Microsoft Windows 11 Pro"]))
         sys.exit(0)
+    m = re.match(r'cd /d "%LOCALAPPDATA%\\HopTrace\\runs\\([A-Za-z0-9-]+)" && \.\\hoptrace-agent\.exe (.*)$', cmd)
+    if m:
+        d = os.path.join(runs, m.group(1)); os.chdir(d)
+        exe = os.path.join(d, "hoptrace-agent")
+        os.execv(exe, [exe] + m.group(2).split(" "))
+    def agents(run_id):
+        out = subprocess.run(["pgrep", "-f", "hoptrace-agent --stdio --run-id %s " % run_id], capture_output=True, text=True)
+        return [int(p) for p in out.stdout.split()]
+    def stop_agent(run_id):
+        pids = agents(run_id)
+        for p in pids:
+            try: os.kill(p, signal.SIGKILL)
+            except ProcessLookupError: pass
+        for _ in range(50):
+            if not agents(run_id): break
+            time.sleep(0.1)
+        return len(pids)
     n = int(sys.stdin.readline())
     script = "".join(sys.stdin.readline() for _ in range(n))
-    marker = re.search(r"HOPTRACE-MARKER-[0-9A-Fa-f]+", script)
-    if "HOPTRACE-AGENT" not in script:
-        print(marker.group(0))
-        print("killed=0" if "killed=" in script else "kept=0")
-        sys.exit(0)
-    def say(line):
-        sys.stdout.write(line + "\n"); sys.stdout.flush()
-    say("HOPTRACE-WIN 1")
-    say("I %d 5.1.26100.1 FullLanguage AMD64 10.0.26200.0" % os.getpid())
-    for line in sys.stdin:
-        line = line.rstrip("\n")
-        with open(log, "a") as f: f.write(line + "\n")
-        w = line.split(" ")
-        if w[0] == "P":
-            ttl = int(w[3])
-            if ttl < 3: say("P %s TtlExpired 10.0.0.%d 1.500" % (w[1], ttl))
-            else: say("P %s Success %s 5.250" % (w[1], w[2]))
-        elif w[0] == "R":
-            if w[2] == "example.test": say("R %s 2001:db8::7,192.0.2.7" % w[1])
-            else: say("RE %s No such host is known" % w[1])
-        elif w[0] == "S":
-            say("B stop"); sys.exit(0)
-    say("B stdinClosed")
+    marker = re.search(r"HOPTRACE-MARKER-[0-9A-Fa-f]+", script).group(0)
+    if "Get-FileHash" in script:
+        name = re.search(r"HopTrace\\runs\\([A-Za-z0-9-]+)", script).group(1)
+        lines = []
+        for line in sys.stdin:
+            line = line.strip()
+            if line == "END": break
+            lines.append(line)
+        data = gzip.decompress(base64.b64decode("".join(lines)))
+        d = os.path.join(runs, name); os.makedirs(d, exist_ok=True)
+        exe = os.path.join(d, "hoptrace-agent")
+        with open(exe, "wb") as f: f.write(data)
+        os.chmod(exe, 0o755)
+        print(marker); print("sha=" + hashlib.sha256(data).hexdigest()); print("size=%d" % len(data))
+    elif "killed=" in script:
+        run_id = re.search(r"Stop-Agent '(r[0-9a-f]+)'", script).group(1)
+        name = re.search(r"HopTrace\\runs\\([A-Za-z0-9-]+)", script).group(1)
+        killed = stop_agent(run_id)
+        shutil.rmtree(os.path.join(runs, name), ignore_errors=True)
+        print(marker); print("killed=%d" % killed); print("removed=%d" % (0 if os.path.exists(os.path.join(runs, name)) else 1))
+    else:
+        print(marker)
+        kept = 0
+        for name in sorted(os.listdir(runs)) if os.path.isdir(runs) else []:
+            mm = re.match(r"^(r[0-9a-f]+)-([0-9]+)$", name)
+            started = os.path.exists(os.path.join(runs, name, "agent.pid"))
+            if mm and (int(mm.group(2)) < time.time() or (started and not agents(mm.group(1)))):
+                stop_agent(mm.group(1))
+                shutil.rmtree(os.path.join(runs, name), ignore_errors=True)
+                print("removedDir=" + name)
+            else: kept += 1
+        print("kept=%d" % kept)
     """#
 
     deinit { try? FileManager.default.removeItem(at: root) }
@@ -125,15 +157,22 @@ final class SSHFixture: @unchecked Sendable {
         ((try? String(contentsOf: argsFile, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
     }
 
-    static func gzip(_ text: String) throws -> Data {
+    static func gzip(_ text: String) throws -> Data { try gzip(data: Data(text.utf8)) }
+
+    static func gzip(data: Data) throws -> Data {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
         p.arguments = ["-c"]
         let i = Pipe(), o = Pipe()
         p.standardInput = i; p.standardOutput = o
         try p.run()
-        try i.fileHandleForWriting.write(contentsOf: Data(text.utf8))
-        try i.fileHandleForWriting.close()
+        // Write on a thread: a large input fills the pipe before gzip writes its output.
+        let input = i.fileHandleForWriting
+        let writer = Thread {
+            try? input.write(contentsOf: data)
+            try? input.close()
+        }
+        writer.start()
         let d = o.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         return d
