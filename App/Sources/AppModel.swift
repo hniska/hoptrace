@@ -117,7 +117,9 @@ final class AppModel {
     /// Error of the history database (nil when it works or is off).
     private(set) var storeError: String?
 
-    @ObservationIgnored let dispatcher = ProbeDispatcher()
+    @ObservationIgnored let dispatcher: ProbeDispatcher
+    /// Runs the targets of this Mac and records their results.
+    @ObservationIgnored let localHost: AgentHost
     @ObservationIgnored private(set) var store: HistoryStore?
     @ObservationIgnored private var pruneTask: Task<Void, Never>?
 
@@ -125,7 +127,7 @@ final class AppModel {
         URL.applicationSupportDirectory.appendingPathComponent("HopTrace", isDirectory: true)
             .appendingPathComponent("history.sqlite")
     }
-    @ObservationIgnored let budget = ResponderBudget()
+    @ObservationIgnored let budget: ResponderBudget
 
     // MARK: Timeline comments
     /// Comments live in their own JSON file, so they stay when the database is off.
@@ -160,6 +162,11 @@ final class AppModel {
     private static let selectionKey = "selection"
 
     init() {
+        let dispatcher = ProbeDispatcher()
+        let budget = ResponderBudget()
+        self.dispatcher = dispatcher
+        self.budget = budget
+        localHost = AgentHost(driver: LocalTraceDriver(prober: dispatcher, budget: budget))
         if let data = UserDefaults.standard.data(forKey: Self.settingsKey),
            let s = try? JSONDecoder().decode(AppSettings.self, from: data) {
             settings = s
@@ -169,6 +176,13 @@ final class AppModel {
         budget.configure(rate: settings.sharedHopBudget, burst: settings.sharedHopBurst)
         alerts.configure(settings)
         if settings.storeHistory { openStore() }
+        localHost.onRecord = { [weak self] recorder, record in
+            guard let self, let t = self.targets.first(where: { $0.id == recorder.id }) else { return }
+            switch record {
+            case .round(let r): self.alerts.process(r, target: t)
+            case .routeChange(let c): self.alerts.process(c, target: t)
+            }
+        }
 
         if let data = UserDefaults.standard.data(forKey: Self.targetsKey),
            let configs = try? JSONDecoder().decode([TargetConfig].self, from: data) {
@@ -224,12 +238,16 @@ final class AppModel {
     /// Deletes all stored and in-memory measurements of all targets.
     func deleteAllData() {
         store?.deleteAll()
-        for t in targets { t.clear() }
+        for t in targets {
+            t.clear()
+            alerts.reset(target: t.id)
+        }
     }
 
     func clearData(_ id: UUID) {
         guard let t = targets.first(where: { $0.id == id }) else { return }
         t.clear()
+        alerts.reset(target: id)
         store?.delete(target: id)
     }
 
@@ -261,22 +279,22 @@ final class AppModel {
             saveTargets()
             return
         }
-        t.stop()
-        dispatcher.release(flow: config.id)
+        localHost.stop(config.id)
+        localHost.release(config.id)
         t.config = config
         if hostChanged {
             t.clear()
+            alerts.reset(target: config.id)
             store?.delete(target: config.id)
         }
-        if !config.paused { t.start(prober: dispatcher, budget: budget, settings: settings) }
+        if !config.paused { start(config.id) }
         saveTargets()
     }
 
     func remove(_ id: UUID) {
         guard let i = targets.firstIndex(where: { $0.id == id }) else { return }
-        targets[i].stop()
+        localHost.remove(id)
         alerts.reset(target: id)
-        dispatcher.release(flow: id)
         targets.remove(at: i)
         store?.delete(target: id)
         commentStore.delete(target: id)
@@ -320,14 +338,17 @@ final class AppModel {
     }
 
     private func attach(_ config: TargetConfig) {
-        let t = TargetModel(config: config, retention: settings.retentionHours * 3600, store: store)
-        t.alerts = alerts
+        let t = TargetModel(recorder: localHost.add(config, retention: settings.retentionHours * 3600, store: store))
         targets.append(t)
         // Load the recent data from the database first, so the route IDs continue.
         Task {
             await t.restore()
-            if !t.config.paused { t.start(prober: dispatcher, budget: budget, settings: settings) }
+            if !t.config.paused { start(t.id) }
         }
+    }
+
+    private func start(_ id: UUID) {
+        localHost.start(id, settings: settings.engine, thresholds: settings.thresholds)
     }
 
     private func addDefaultTargets() {
@@ -356,15 +377,15 @@ final class AppModel {
     private func applySettings() {
         if settings.storeHistory != (store != nil) {
             if settings.storeHistory { openStore() } else { closeStore() }
-            for t in targets { t.store = store }
+            localHost.setStore(store)
         }
         budget.configure(rate: settings.sharedHopBudget, burst: settings.sharedHopBurst)
         alerts.configure(settings)
         for t in targets {
             t.retention = settings.retentionHours * 3600
-            t.thresholds = settings.thresholds
-            t.updateEngine(settings.engine)
+            t.recorder.thresholds = settings.thresholds
         }
+        localHost.update(settings: settings.engine)
     }
 }
 
