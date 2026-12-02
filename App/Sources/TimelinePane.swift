@@ -6,6 +6,8 @@ struct TimelinePane: View {
     let target: TargetModel
     let detail: DetailModel
     let settings: AppSettings
+    /// Targets of the same group. When not empty, the pane shows their destination graphs.
+    var compare: [TargetModel] = []
     @Environment(AppModel.self) private var model
     @State private var showDatePicker = false
     @State private var pickedDate = Date()
@@ -20,7 +22,10 @@ struct TimelinePane: View {
             Divider()
             ScrollView {
                 VStack(spacing: 10) {
-                    ForEach(detail.series) { s in
+                    ForEach(compare) { t in
+                        CompareRow(target: t, main: detail, isMain: t.id == target.id, settings: settings)
+                    }
+                    ForEach(compare.isEmpty ? detail.series : []) { s in
                         LatencyChart(title: title(s), kind: s.kind, buckets: s.buckets, from: detail.from, to: detail.to,
                                      routeChanges: detail.routeChanges, focus: detail.focus, settings: settings,
                                      onFocus: { detail.focus = $0 }, onPoint: { detail.focus(around: $0) },
@@ -29,7 +34,7 @@ struct TimelinePane: View {
                                      onAddComment: { commentDraft = CommentDraft(time: $0) },
                                      onEditComment: { commentDraft = CommentDraft(editing: $0) })
                     }
-                    if !detail.series.contains(where: { $0.kind != .destination }) {
+                    if compare.isEmpty, !detail.series.contains(where: { $0.kind != .destination }) {
                         Text("Double-click a hop in the table to add its timeline graph here.")
                             .font(.callout).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -461,5 +466,43 @@ struct CommentEditor: View {
         guard !t.isEmpty else { return }
         onSave(t)
         dismiss()
+    }
+}
+
+/// Destination graph of one target in the compare view. The time range is the range of
+/// the main detail model, so all graphs share one time axis.
+struct CompareRow: View {
+    let target: TargetModel
+    let main: DetailModel
+    let isMain: Bool
+    let settings: AppSettings
+    @Environment(AppModel.self) private var model
+    /// Own data of a target that is not the main target.
+    @State private var own = DetailModel()
+
+    private var detail: DetailModel { isMain ? main : own }
+
+    var body: some View {
+        let series = detail.series.first { $0.kind == .destination }
+        let who = target.sourceName ?? "This Mac"
+        let addr = series?.address?.description ?? target.address?.description ?? target.config.host
+        LatencyChart(title: "\(who) · \(addr)", kind: .destination, buckets: series?.buckets ?? [],
+                     from: main.from, to: main.to, routeChanges: detail.routeChanges, focus: main.focus,
+                     settings: settings, onFocus: { main.focus = $0 }, onPoint: { main.focus(around: $0) }, onPin: nil)
+            .onAppear { sync(force: true) }
+            .onChange(of: target.revision) { sync(force: false) }
+            .onChange(of: main.range) { sync(force: true) }
+            .onChange(of: main.frozenAt) { sync(force: true) }
+            .onChange(of: main.focus) { sync(force: true) }
+            .onChange(of: main.to) { sync(force: false) }
+            .onChange(of: settings) { sync(force: true) }
+    }
+
+    private func sync(force: Bool) {
+        guard !isMain else { return }
+        own.range = main.range
+        own.frozenAt = main.frozenAt
+        own.focus = main.focus
+        own.refresh(target, settings: settings, force: force)
     }
 }

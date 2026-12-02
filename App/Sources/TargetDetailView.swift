@@ -7,6 +7,8 @@ struct TargetDetailView: View {
     @Environment(AppModel.self) private var model
     @State private var detail = DetailModel()
     @State private var showRoutes = false
+    /// Shows the destination graphs of all targets of the group.
+    @State private var compare = false
 
     var body: some View {
         @Bindable var detail = detail
@@ -22,7 +24,8 @@ struct TargetDetailView: View {
             }
             .frame(minHeight: 260, idealHeight: 460)
             .layoutPriority(1)
-            TimelinePane(target: target, detail: detail, settings: model.settings)
+            TimelinePane(target: target, detail: detail, settings: model.settings,
+                         compare: compare && group.count > 1 ? group : [])
                 .frame(minHeight: 200, idealHeight: 340)
         }
         .toolbar { toolbar }
@@ -38,6 +41,9 @@ struct TargetDetailView: View {
         .onChange(of: model.settings) { refresh(force: true) }
         .onChange(of: target.config.timelineHops) { refresh(force: true) }
     }
+
+    /// Targets of the same group: the same target on this Mac and on remote sources.
+    private var group: [TargetModel] { model.groupTargets(of: target) }
 
     private var exportActions: ExportActions { Exporter.actions(target: target, detail: detail, model: model) }
 
@@ -143,6 +149,16 @@ struct TargetDetailView: View {
             }
             .pickerStyle(.menu)
             .help("Time range of the timeline (and of the hop table when no focus is set)")
+
+            if group.count > 1 {
+                Picker("View", selection: $compare) {
+                    Text("Single").tag(false)
+                    Text("Compare").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .help("Compare this target with the same target on other sources, on one time axis")
+            }
 
             Picker("Protocol", selection: Binding(get: { target.config.proto }, set: { model.setProtocol(target.id, $0) })) {
                 Text("ICMP").tag(ProbeProtocol.icmp)

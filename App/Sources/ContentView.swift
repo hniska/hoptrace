@@ -34,11 +34,25 @@ struct ContentView: View {
                 }
                 .help("Add a target (⌘N)")
             }
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    model.showRemoteSheet = true
+                } label: {
+                    Label("Trace from Remote Host", systemImage: "server.rack")
+                }
+                .help("Run the targets from a remote host over SSH")
+            }
         }
         .sheet(isPresented: $model.showAddSheet) {
             TargetEditor(config: model.settings.newTarget(), isNew: true) { c in
                 model.add(c)
             }
+        }
+        .sheet(isPresented: $model.showRemoteSheet) {
+            RemoteHostSheet()
+        }
+        .sheet(item: $model.logSource) { s in
+            AgentLogView(source: s)
         }
         .sheet(item: $model.editing) { c in
             TargetEditor(config: c, isNew: false) { model.update($0) }
@@ -55,22 +69,25 @@ struct SidebarView: View {
             Label("Summary", systemImage: "list.bullet.rectangle")
                 .tag(AppModel.summaryID)
             Section("Targets") {
-                ForEach(model.targets) { t in
+                ForEach(model.localTargets) { t in
                     TargetRowView(target: t)
                         .tag(t.id)
-                        .contextMenu {
-                            Button(t.config.paused ? "Resume" : "Pause") { model.togglePause(t.id) }
-                            Button("Edit…") { model.editing = t.config }
-                            Picker("Protocol", selection: Binding(get: { t.config.proto }, set: { model.setProtocol(t.id, $0) })) {
-                                Text("ICMP").tag(ProbeProtocol.icmp)
-                                Text("UDP").tag(ProbeProtocol.udp)
-                            }
-                            Button("Clear Data") { model.clearData(t.id) }
-                            Divider()
-                            Button("Remove", role: .destructive) { model.remove(t.id) }
-                        }
+                        .contextMenu { TargetMenuItems(target: t) }
                 }
                 .onMove { model.move(from: $0, to: $1) }
+            }
+            ForEach(model.sources) { s in
+                Section {
+                    ForEach(model.targets(of: s)) { t in
+                        TargetRowView(target: t, showSource: false)
+                            .tag(t.id)
+                            .contextMenu { TargetMenuItems(target: t) }
+                    }
+                } header: {
+                    if let driver = model.driver(for: s) {
+                        SourceHeaderView(source: s, driver: driver)
+                    }
+                }
             }
         }
         .listStyle(.sidebar)
@@ -80,8 +97,28 @@ struct SidebarView: View {
     }
 }
 
+/// Context menu of a target in the sidebar.
+struct TargetMenuItems: View {
+    let target: TargetModel
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button(target.config.paused ? "Resume" : "Pause") { model.togglePause(target.id) }
+        Button("Edit…") { model.editing = target.config }
+        Picker("Protocol", selection: Binding(get: { target.config.proto }, set: { model.setProtocol(target.id, $0) })) {
+            Text("ICMP").tag(ProbeProtocol.icmp)
+            Text("UDP").tag(ProbeProtocol.udp)
+        }
+        Button("Clear Data") { model.clearData(target.id) }
+        Divider()
+        Button("Remove", role: .destructive) { model.remove(target.id) }
+    }
+}
+
 struct TargetRowView: View {
     let target: TargetModel
+    /// Show the source name in the name of a remote target.
+    var showSource = true
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -91,7 +128,7 @@ struct TargetRowView: View {
                 .frame(width: 9, height: 9)
                 .help(target.config.paused ? "Paused" : target.status.label)
             VStack(alignment: .leading, spacing: 1) {
-                Text(target.displayName).lineLimit(1)
+                Text(name).lineLimit(1)
                 Group {
                     if let err = target.resolveError ?? target.sendError {
                         Text(err).foregroundStyle(.red)
@@ -126,9 +163,11 @@ struct TargetRowView: View {
         .padding(.vertical, 2)
     }
 
+    private var name: String { showSource ? target.displayName : target.baseName }
+
     private var subtitle: String {
         let addr = target.address?.description ?? target.config.host
-        let shown = addr == target.displayName ? "" : addr + " · "
+        let shown = addr == name ? "" : addr + " · "
         return shown + target.config.proto.rawValue.uppercased() + " · " + Fmt.interval(target.config.interval)
     }
 }

@@ -103,6 +103,12 @@ final class AppModel {
     var showAddSheet = false
     /// Target whose configuration is being edited.
     var editing: TargetConfig?
+    /// The sheet "Trace from Remote Host" is open.
+    var showRemoteSheet = false
+    /// Source whose agent log is open.
+    var logSource: TraceSource?
+    /// Remote sources (hosts that run targets over SSH). This Mac is not a source.
+    private(set) var sources: [TraceSource] = []
     var settings: AppSettings {
         didSet {
             guard settings != oldValue else { return }
@@ -120,6 +126,11 @@ final class AppModel {
     @ObservationIgnored let dispatcher: ProbeDispatcher
     /// Runs the targets of this Mac and records their results.
     @ObservationIgnored let localHost: AgentHost
+    /// Hosts and drivers of the remote sources, by source ID.
+    @ObservationIgnored private var hosts: [UUID: AgentHost] = [:]
+    @ObservationIgnored private var drivers: [UUID: RemoteTraceDriver] = [:]
+    /// The agent programs that the app uploads to remote hosts.
+    @ObservationIgnored let agentBinaries: AgentBinaries
     @ObservationIgnored private(set) var store: HistoryStore?
     @ObservationIgnored private var pruneTask: Task<Void, Never>?
 
@@ -158,6 +169,7 @@ final class AppModel {
     }
 
     private static let targetsKey = "targets.v1"
+    private static let sourcesKey = "sources.v1"
     private static let settingsKey = "settings.v1"
     private static let selectionKey = "selection"
 
@@ -167,6 +179,12 @@ final class AppModel {
         self.dispatcher = dispatcher
         self.budget = budget
         localHost = AgentHost(driver: LocalTraceDriver(prober: dispatcher, budget: budget))
+        if let dir = ProcessInfo.processInfo.environment["HOPTRACE_AGENT_DIR"], !dir.isEmpty {
+            agentBinaries = AgentBinaries(directory: URL(fileURLWithPath: dir, isDirectory: true))
+        } else {
+            agentBinaries = AgentBinaries(directory: (Bundle.main.resourceURL ?? URL(fileURLWithPath: "/"))
+                .appendingPathComponent("agents", isDirectory: true))
+        }
         if let data = UserDefaults.standard.data(forKey: Self.settingsKey),
            let s = try? JSONDecoder().decode(AppSettings.self, from: data) {
             settings = s
@@ -176,17 +194,13 @@ final class AppModel {
         budget.configure(rate: settings.sharedHopBudget, burst: settings.sharedHopBurst)
         alerts.configure(settings)
         if settings.storeHistory { openStore() }
-        localHost.onRecord = { [weak self] recorder, record in
-            guard let self, let t = self.targets.first(where: { $0.id == recorder.id }) else { return }
-            switch record {
-            case .round(let r): self.alerts.process(r, target: t)
-            case .routeChange(let c): self.alerts.process(c, target: t)
-            }
-        }
+        localHost.onRecord = recordHook
+        loadSources()
 
         if let data = UserDefaults.standard.data(forKey: Self.targetsKey),
            let configs = try? JSONDecoder().decode([TargetConfig].self, from: data) {
-            for c in configs { attach(c) }
+            // A target of a source that does not exist any more has no host. Skip it.
+            for c in configs where c.sourceID == nil || hosts[c.sourceID!] != nil { attach(c) }
         } else {
             addDefaultTargets()
         }
@@ -195,6 +209,10 @@ final class AppModel {
         // Write the buffered rounds when the app quits.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.store?.close() }
+        }
+        // After a sleep the connections are dead. Start the runs again at once.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.retrySources() }
         }
         if let store {
             let keep = Set(targets.map(\.id))
@@ -254,7 +272,7 @@ final class AppModel {
     var selectedTarget: TargetModel? { targets.first { $0.id == selection } }
 
     var worstStatus: TargetStatus {
-        targets.filter { !$0.config.paused }.map(\.status).max { $0.severity < $1.severity } ?? .unknown
+        targets.filter { !$0.config.paused && isActive(source: $0.config.sourceID) }.map(\.status).max { $0.severity < $1.severity } ?? .unknown
     }
 
     // MARK: Target management
@@ -279,8 +297,9 @@ final class AppModel {
             saveTargets()
             return
         }
-        localHost.stop(config.id)
-        localHost.release(config.id)
+        let host = host(for: config)
+        host.stop(config.id)
+        host.release(config.id)
         t.config = config
         if hostChanged {
             t.clear()
@@ -293,7 +312,7 @@ final class AppModel {
 
     func remove(_ id: UUID) {
         guard let i = targets.firstIndex(where: { $0.id == id }) else { return }
-        localHost.remove(id)
+        host(for: targets[i].config).remove(id)
         alerts.reset(target: id)
         targets.remove(at: i)
         store?.delete(target: id)
@@ -332,13 +351,18 @@ final class AppModel {
         update(c)
     }
 
+    /// Moves targets of this Mac. The targets of the sources keep their order.
     func move(from source: IndexSet, to destination: Int) {
-        targets.move(fromOffsets: source, toOffset: destination)
+        var local = localTargets
+        local.move(fromOffsets: source, toOffset: destination)
+        targets = local + targets.filter { $0.config.sourceID != nil }
         saveTargets()
     }
 
     private func attach(_ config: TargetConfig) {
-        let t = TargetModel(recorder: localHost.add(config, retention: settings.retentionHours * 3600, store: store))
+        let host = host(for: config)
+        let t = TargetModel(recorder: host.add(config, retention: settings.retentionHours * 3600, store: store))
+        t.sourceName = config.sourceID.flatMap { id in sources.first { $0.id == id }?.name }
         targets.append(t)
         // Load the recent data from the database first, so the route IDs continue.
         Task {
@@ -347,8 +371,154 @@ final class AppModel {
         }
     }
 
+    /// Starts the target. A target of a stopped source does not start.
     private func start(_ id: UUID) {
-        localHost.start(id, settings: settings.engine, thresholds: settings.thresholds)
+        guard let config = targets.first(where: { $0.id == id })?.config,
+              isActive(source: config.sourceID) else { return }
+        host(for: config).start(id, settings: settings.engine, thresholds: settings.thresholds)
+    }
+
+    /// The host that runs the target: the host of its source, or this Mac.
+    func host(for config: TargetConfig) -> AgentHost {
+        config.sourceID.flatMap { hosts[$0] } ?? localHost
+    }
+
+    private func isActive(source id: UUID?) -> Bool {
+        guard let id else { return true }
+        return sources.first { $0.id == id }?.active ?? false
+    }
+
+    private var recordHook: (TargetRecorder, AgentHost.Record) -> Void {
+        { [weak self] recorder, record in
+            guard let self, let t = self.targets.first(where: { $0.id == recorder.id }) else { return }
+            switch record {
+            case .round(let r): self.alerts.process(r, target: t)
+            case .routeChange(let c): self.alerts.process(c, target: t)
+            }
+        }
+    }
+
+    // MARK: Remote sources
+
+    /// Targets of this Mac.
+    var localTargets: [TargetModel] { targets.filter { $0.config.sourceID == nil } }
+
+    func targets(of source: TraceSource) -> [TargetModel] { targets.filter { $0.config.sourceID == source.id } }
+
+    func driver(for source: TraceSource) -> RemoteTraceDriver? { drivers[source.id] }
+
+    /// The targets of the same group (the same target on different sources), this Mac first.
+    func groupTargets(of target: TargetModel) -> [TargetModel] {
+        let group = target.config.group
+        let same = targets.filter { $0.config.group == group }
+        return same.filter { $0.config.sourceID == nil }
+            + sources.flatMap { s in same.filter { $0.config.sourceID == s.id } }
+    }
+
+    private func loadSources() {
+        if let data = UserDefaults.standard.data(forKey: Self.sourcesKey),
+           let list = try? JSONDecoder().decode([TraceSource].self, from: data) {
+            sources = list
+        }
+        // A source whose time ended does not start again.
+        for i in sources.indices {
+            if sources[i].active, let until = sources[i].until, until <= Date() { sources[i].active = false }
+        }
+        saveSources()
+        for s in sources { makeHost(for: s) }
+    }
+
+    private func saveSources() {
+        if let data = try? JSONEncoder().encode(sources) {
+            UserDefaults.standard.set(data, forKey: Self.sourcesKey)
+        }
+    }
+
+    private func makeHost(for source: TraceSource) {
+        let driver = RemoteTraceDriver(source: source, binaries: agentBinaries, store: store)
+        let host = AgentHost(sourceID: source.id, driver: driver)
+        host.onRecord = recordHook
+        drivers[source.id] = driver
+        hosts[source.id] = host
+    }
+
+    private func setSource(_ id: UUID, _ change: (inout TraceSource) -> Void) {
+        guard let i = sources.firstIndex(where: { $0.id == id }) else { return }
+        change(&sources[i])
+        saveSources()
+    }
+
+    /// Starts copies of local targets on a remote host. Uses the source of the host when
+    /// it exists. A copy that exists for the host and the group is used again.
+    func startSource(name: String, host: String, targets locals: [TargetConfig], until: Date?, proto: ProbeProtocol) {
+        let sourceID: UUID
+        if let s = sources.first(where: { $0.host == host }) {
+            sourceID = s.id
+            setSource(s.id) { $0.until = until; $0.active = true }
+        } else {
+            let s = TraceSource(name: name.isEmpty ? host : name, host: host, until: until, active: true)
+            sources.append(s)
+            saveSources()
+            makeHost(for: s)
+            sourceID = s.id
+        }
+        drivers[sourceID]?.until = until
+        var first: UUID?
+        for local in locals {
+            let group = local.group
+            if let old = targets.first(where: { $0.config.sourceID == sourceID && $0.config.group == group }) {
+                var c = old.config
+                let changed = c.paused || c.proto != proto
+                c.paused = false
+                c.proto = proto
+                if changed { update(c) } else { start(c.id) }   // `update` starts the target
+                first = first ?? c.id
+            } else {
+                var c = TargetConfig(host: local.host, label: local.label, interval: local.interval, proto: proto,
+                                     udpPort: local.udpPort, family: local.family, payloadLength: local.payloadLength,
+                                     sourceID: sourceID, groupID: group)
+                c.alertsMuted = local.alertsMuted
+                attach(c)   // starts the target
+                first = first ?? c.id
+            }
+        }
+        saveTargets()
+        if let first { selection = first }
+    }
+
+    /// Stops the targets of the source. The source stays in the list.
+    func stopSource(_ id: UUID) {
+        for t in targets where t.config.sourceID == id { hosts[id]?.stop(t.id) }
+        setSource(id) { $0.active = false }
+    }
+
+    /// Starts the targets of a stopped source again.
+    func runSourceAgain(_ id: UUID) {
+        guard let driver = drivers[id] else { return }
+        // A time that ended before does not apply to the new run.
+        if let until = driver.until, until <= Date() {
+            driver.until = nil
+            setSource(id) { $0.until = nil }
+        }
+        setSource(id) { $0.active = true }
+        for t in targets where t.config.sourceID == id && !t.config.paused { start(t.id) }
+        driver.retry()
+    }
+
+    /// Stops the source and removes it, its targets and their data.
+    func removeSource(_ id: UUID) {
+        stopSource(id)
+        for t in targets where t.config.sourceID == id { remove(t.id) }
+        hosts[id] = nil
+        drivers[id] = nil
+        sources.removeAll { $0.id == id }
+        if logSource?.id == id { logSource = nil }
+        saveSources()
+    }
+
+    /// Starts new runs at once for the sources that wait for a retry.
+    private func retrySources() {
+        for s in sources where s.active { drivers[s.id]?.retry() }
     }
 
     private func addDefaultTargets() {
@@ -378,6 +548,8 @@ final class AppModel {
         if settings.storeHistory != (store != nil) {
             if settings.storeHistory { openStore() } else { closeStore() }
             localHost.setStore(store)
+            for h in hosts.values { h.setStore(store) }
+            for d in drivers.values { d.store = store }
         }
         budget.configure(rate: settings.sharedHopBudget, burst: settings.sharedHopBurst)
         alerts.configure(settings)
@@ -386,6 +558,7 @@ final class AppModel {
             t.recorder.thresholds = settings.thresholds
         }
         localHost.update(settings: settings.engine)
+        for h in hosts.values { h.update(settings: settings.engine) }
     }
 }
 

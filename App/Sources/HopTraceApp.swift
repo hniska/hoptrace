@@ -18,6 +18,7 @@ struct HopTraceApp: App {
                 AlertsMenuButton()
                 Button("New Target…") { model.showAddSheet = true }
                     .keyboardShortcut("n")
+                Button("Trace from Remote Host…") { model.showRemoteSheet = true }
             }
             ExportCommands()
         }

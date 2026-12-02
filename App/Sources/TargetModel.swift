@@ -13,6 +13,8 @@ final class TargetModel: Identifiable {
     nonisolated let id: UUID
     @ObservationIgnored let recorder: TargetRecorder
     private(set) var state: TargetState
+    /// Name of the remote source. nil = this Mac.
+    var sourceName: String?
 
     init(recorder: TargetRecorder) {
         self.recorder = recorder
@@ -44,7 +46,14 @@ final class TargetModel: Identifiable {
         set { recorder.retention = newValue }
     }
 
-    var displayName: String { config.displayName }
+    /// Name of the target, with the source name for a remote target.
+    var displayName: String {
+        guard let sourceName else { return config.displayName }
+        return "\(config.displayName) · \(sourceName)"
+    }
+
+    /// Name of the target without the source name.
+    var baseName: String { config.displayName }
 
     /// Loads the data of the memory retention time from the database. Call before the start.
     func restore() async { await recorder.restore() }
