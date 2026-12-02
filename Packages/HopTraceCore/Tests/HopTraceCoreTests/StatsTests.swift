@@ -21,7 +21,7 @@ import Testing
     }
 
     @Test func mosMatchesDesignExample() {
-        // design.md §5.5 of ping-monitor: 11.7 ms p50, 1.0 ms jitter, 1.2 % loss → MOS ≈ 4.3.
+        // Reference values: 11.7 ms p50, 1.0 ms jitter, 1.2 % loss → MOS ≈ 4.3.
         let m = StatMath.mos(rttP50: 11.7, jitter: 1.0, loss: 0.012)
         #expect(abs(m - 4.29) < 0.01)
         #expect(StatMath.mos(rttP50: 10, jitter: 0, loss: 0) > 4.3)
