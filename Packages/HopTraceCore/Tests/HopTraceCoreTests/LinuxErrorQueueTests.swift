@@ -15,6 +15,7 @@ private func hex(_ s: String) -> [UInt8] {
 /// Data recorded on Linux (2026-12-01): Ubuntu 24.04 x86_64 kernel 6.8 (UDP) and
 /// Raspberry Pi Debian 13 aarch64 kernel 6.18 (ICMP). The ancillary data payloads are
 /// the kernel bytes; the cmsg headers and socket names were rebuilt in the Linux layout.
+/// LAN addresses are changed to 192.0.2.0/24 and fe80::1 (documentation addresses).
 @Suite struct LinuxErrorQueueTests {
     @Test func udpTimeExceeded() throws {
         let e = try #require(LinuxErrorQueue.extendedError(control: hex(

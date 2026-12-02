@@ -4,7 +4,7 @@ HopTrace is a native macOS app that monitors the network path to one or more hos
 It works like PingPlotter: it sends a traceroute probe round to each target at a fixed
 interval and shows latency and packet loss for **each hop** on the path.
 
-It uses the measurement ideas of [ping-monitor](https://github.com/hniska/ping-monitor)
+It uses the measurement ideas of ping-monitor
 (HomeTrace), but it is a desktop app. It saves all measurements in a SQLite database
 (default: 30 days), so you can go back in time, also after a restart.
 
@@ -172,3 +172,7 @@ budget in Settings.
 - The longest time range of one view is 48 hours. Use the arrows to see older data.
 - No alerts or notifications yet.
 - No TCP probes.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

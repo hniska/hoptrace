@@ -6,7 +6,7 @@ import Observation
 /// its targets have no `sourceID`.
 public struct TraceSource: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
-    /// Name in the app, for example "office-pi".
+    /// Name in the app, for example "lab-pi".
     public var name: String
     /// SSH host: an alias from `~/.ssh/config` or `user@host`.
     public var host: String

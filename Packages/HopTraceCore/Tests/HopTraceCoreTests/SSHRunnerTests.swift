@@ -213,7 +213,7 @@ func pidAlive(_ pid: Int32) -> Bool {
     // MARK: Validation and options
 
     @Test func hostValidation() throws {
-        for ok in ["servern", "user@host.example", "192.168.1.1", "fe80::1"] { _ = try RemoteSafe.host(ok) }
+        for ok in ["myhost", "user@host.example", "192.168.1.1", "fe80::1"] { _ = try RemoteSafe.host(ok) }
         for bad in ["", "-oProxyCommand=x", "a b", "a\tb", "a\nb", "host\u{7f}", "a\u{0}b"] {
             #expect(throws: SSHError.self) { try RemoteSafe.host(bad) }
         }

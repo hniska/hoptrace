@@ -54,6 +54,7 @@ private func hex(_ s: String) -> [UInt8] {
 
     @Test func parsesCapturedUDPReplies() {
         // Real captures (macOS ICMP datagram socket) for a UDP probe with 20-byte payload.
+        // LAN addresses are changed to 192.0.2.0/24; the checksums are updated (RFC 1624).
         let timeExceeded = hex("45c03800a61a000040014f64c0000201c00002710b00b9a00000000045003000ce610000011126e9c000027101010101f33e829a001c70145555555555555555555555555555555555555555")
         let m1 = Packets.parse(timeExceeded, family: .v4)
         #expect(m1?.kind == .timeExceeded)
