@@ -8,6 +8,29 @@ It uses the measurement ideas of ping-monitor
 (HomeTrace), but it is a desktop app. It saves all measurements in a SQLite database
 (default: 30 days), so you can go back in time, also after a restart.
 
+## Screenshots
+
+Private addresses in the screenshots are blurred.
+
+![Compare view: the path to Cloudflare DNS from this Mac and from three remote hosts](docs/screenshots/compare.png)
+
+*Compare view (6 hours): the hop table of Cloudflare DNS from this Mac, and below it one
+timeline for each source of the same target: this Mac, two Linux hosts and one Windows host.*
+
+![Single view: hop table and timelines of one target](docs/screenshots/single.png)
+
+*Single view: the hop table, the destination timeline and the timeline of hop 1. The hints
+below the table show that the loss at hops 10 and 11 is ICMP rate limiting.*
+
+![Summary view: all targets and sources in one table](docs/screenshots/summary.png)
+
+*Summary view: all targets of all sources in one table, with one timeline for each.*
+
+<img src="docs/screenshots/remote.png" width="400" alt="Trace from Remote Host sheet after Check Host">
+
+*Trace from Remote Host: "Check Host" shows the OS and CPU of the host, and if ICMP is
+permitted. Here ICMP is not permitted, so HopTrace selects UDP.*
+
 ## Features
 
 - Continuous traceroute to many targets at the same time (interval 0.2 s to 60 s).
@@ -59,6 +82,16 @@ It uses the measurement ideas of ping-monitor
   a target with an active alert. Edit the rules in Settings > Alerts. A target can opt out
   in its Edit dialog. Use "Send Test Notification" to check that notifications work.
 - IPv4 and IPv6.
+- **Remote hosts**: run the targets from a Linux or Windows host over SSH. Click the
+  server-rack button in the toolbar (or File › Trace from Remote Host…). Type `user@host` or
+  an SSH alias, click "Check Host", select the duration, the protocol and the targets, and
+  click "Start". The host shows as a group in the sidebar. HopTrace uploads a small agent
+  program to the host for each run and removes it after the run. The SSH login must work
+  with a key and without a password prompt. A Windows host needs the OpenSSH server and
+  PowerShell in FullLanguage mode. UDP on Windows needs a firewall that lets ICMP error
+  messages in.
+- **Compare view**: select "Compare" in the toolbar to show one timeline for each source
+  (this Mac and the remote hosts) of the same target, on the same time axis.
 
 ## Requirements
 
