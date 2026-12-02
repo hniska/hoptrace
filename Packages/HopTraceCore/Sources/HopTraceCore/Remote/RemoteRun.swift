@@ -61,14 +61,15 @@ public actor RemoteRun {
 
     public nonisolated let host: String
     public nonisolated let runID: String
-    private let targets: [TargetConfig]
-    private let settings: EngineSettings
+    private var targets: [TargetConfig]
+    private var settings: EngineSettings
     private let binaries: AgentBinaries
     private let runner: SSHRunner
     private let options: Options
     private let onEvent: @Sendable (UUID, SessionEvent) -> Void
     private let onState: @Sendable (State) -> Void
     private let onLog: @Sendable (String) -> Void
+    private let onClock: @Sendable (ClockOffset) -> Void
 
     public private(set) var state: State = .connecting
     public private(set) var info: RemoteInfo?
@@ -81,6 +82,7 @@ public actor RemoteRun {
         case tick
         case stop
         case streamEnded(String?)
+        case reconfigure([TargetConfig], EngineSettings)
     }
 
     private let inputs: AsyncStream<Input>
@@ -91,7 +93,8 @@ public actor RemoteRun {
                 runner: SSHRunner = SSHRunner(), options: Options = Options(),
                 onEvent: @escaping @Sendable (UUID, SessionEvent) -> Void,
                 onState: @escaping @Sendable (State) -> Void = { _ in },
-                onLog: @escaping @Sendable (String) -> Void = { _ in }) {
+                onLog: @escaping @Sendable (String) -> Void = { _ in },
+                onClock: @escaping @Sendable (ClockOffset) -> Void = { _ in }) {
         self.host = host
         self.runID = "r" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
         self.targets = targets
@@ -102,12 +105,19 @@ public actor RemoteRun {
         self.onEvent = onEvent
         self.onState = onState
         self.onLog = onLog
+        self.onClock = onClock
         (inputs, inputContinuation) = AsyncStream.makeStream(of: Input.self)
     }
 
     /// Asks the run to stop. `run()` then sends `stop`, waits for `bye` and cleans up.
     public nonisolated func stop() {
         inputContinuation.yield(.stop)
+    }
+
+    /// Changes the targets or settings of the run. A live agent gets the new configuration
+    /// at once; before that, the agent gets it as its first configuration.
+    public nonisolated func reconfigure(targets: [TargetConfig], settings: EngineSettings) {
+        inputContinuation.yield(.reconfigure(targets, settings))
     }
 
     /// Runs until the end. Returns the last state (`.ended` or `.failed`).
@@ -201,6 +211,7 @@ public actor RemoteRun {
         var probeSentAt: [UInt32: Double] = [:]
         var nextProbeID: UInt32 = 1
         var stopRequested = false
+        var configVersion = 1
 
         func send(_ m: AgentMessage) {
             do { try agent.write(Data(AgentWire.encode(m.frame))) } catch { onLog("write to agent: \(error)") }
@@ -243,6 +254,15 @@ public actor RemoteRun {
                     }
                 }
 
+            case let .reconfigure(newTargets, newSettings):
+                targets = newTargets
+                settings = newSettings
+                // Before the config phase, the first configuration has the new values.
+                if phase == .config || phase == .live {
+                    configVersion += 1
+                    send(.config(AgentConfig(configVersion: configVersion, targets: targets, settings: settings)))
+                }
+
             case .streamEnded(let why):
                 if phase == .stopping, stopRequested { return .ended("Stopped.") }
                 return .failed(why ?? "The connection to the agent closed.", permanent: false)
@@ -269,12 +289,13 @@ public actor RemoteRun {
                     }
                     let best = samples.sorted { $0.offset < $1.offset }[samples.count / 2]
                     self.clock = ClockOffset(offset: best.offset, uncertainty: best.rtt / 2)
+                    onClock(ClockOffset(offset: best.offset, uncertainty: best.rtt / 2))
                     if abs(best.offset) > 2 { onLog("warning: the clock of the host is wrong by \(String(format: "%.1f", best.offset)) s") }
                     if best.rtt / 2 > 0.5 { onLog("warning: clock uncertainty is \(String(format: "%.2f", best.rtt / 2)) s") }
                     if phase == .sync {
                         phase = .config
                         phaseDeadline = clock.now + .seconds(options.replyTimeout)
-                        send(.config(AgentConfig(configVersion: 1, targets: targets, settings: settings)))
+                        send(.config(AgentConfig(configVersion: configVersion, targets: targets, settings: settings)))
                     }
 
                 case .configApplied(let a):
