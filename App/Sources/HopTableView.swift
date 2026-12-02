@@ -161,7 +161,18 @@ struct HopTableView: View {
         return Text(text).monospacedDigit().foregroundStyle(color).frame(maxWidth: .infinity, alignment: .trailing)
     }
 
-    private func lossView(_ row: HopRow) -> some View {
+    @ViewBuilder private func lossView(_ row: HopRow) -> some View {
+        if row.isSilent {
+            Text("no data")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .help("No answer to \(row.stats.sent) probes. This router does not answer traceroute probes. This is not packet loss: the later hops show if packets go through.")
+        } else {
+            lossValue(row)
+        }
+    }
+
+    private func lossValue(_ row: HopRow) -> some View {
         let s = row.stats
         return Text(s.sent == 0 ? "–" : Fmt.pct(s.lossPct))
             .monospacedDigit()
@@ -188,7 +199,9 @@ struct TraceGraphCell: View {
             // Loss area.
             let lossRect = CGRect(x: 0, y: midY - barH / 2, width: lossW, height: barH)
             ctx.fill(Path(roundedRect: lossRect, cornerRadius: 3), with: .color(.secondary.opacity(0.15)))
-            if row.stats.lossPct > 0 {
+            // A silent hop has no data, not loss: no red bars.
+            let showLoss = row.stats.lossPct > 0 && !row.isSilent
+            if showLoss {
                 let w = max(3, lossW * CGFloat(min(row.stats.lossPct, 100) / 100))
                 ctx.fill(Path(roundedRect: CGRect(x: 0, y: midY - barH / 2, width: w, height: barH), cornerRadius: 3), with: .color(.red))
             }
@@ -201,7 +214,7 @@ struct TraceGraphCell: View {
                 ctx.fill(Path(CGRect(x: x(lo), y: 0, width: x(min(hi, scale)) - x(lo), height: size.height)), with: .color(color.opacity(color == .red ? 0.07 : 0.13)))
             }
             // Loss as a pink band over the latency area, like the loss bar.
-            if row.stats.lossPct > 0 {
+            if showLoss {
                 let w = width * CGFloat(min(row.stats.lossPct, 100) / 100)
                 ctx.fill(Path(CGRect(x: x0, y: midY - barH / 2, width: w, height: barH)), with: .color(.red.opacity(0.18)))
             }
@@ -221,7 +234,9 @@ struct TraceGraphCell: View {
             }
         }
         .frame(height: 22)
-        .help(String(format: "min %@ · avg %@ · p95 %@ · max %@ ms · loss %@ %%",
-                     Fmt.ms(row.stats.min), Fmt.ms(row.stats.avg), Fmt.ms(row.stats.p95), Fmt.ms(row.stats.max), Fmt.pct(row.stats.lossPct)))
+        .help(row.isSilent
+              ? "No answer from this router (no data)"
+              : String(format: "min %@ · avg %@ · p95 %@ · max %@ ms · loss %@ %%",
+                       Fmt.ms(row.stats.min), Fmt.ms(row.stats.avg), Fmt.ms(row.stats.p95), Fmt.ms(row.stats.max), Fmt.pct(row.stats.lossPct)))
     }
 }

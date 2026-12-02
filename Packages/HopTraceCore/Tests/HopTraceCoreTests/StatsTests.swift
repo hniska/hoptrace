@@ -61,6 +61,52 @@ import Testing
         #expect(row.stats.sent == 2)
     }
 
+    @Test func jitterChainBreaksAtLoss() {
+        // samples 10, 12, (lost), 40, 41, 39 → pairs |12-10|, |41-40|, |39-41| → 5 / 3.
+        // The jump 12 → 40 crosses a loss, so it is not jitter.
+        let rtts: [Double?] = [10, 12, nil, 40, 41, 39]
+        let rounds = rtts.enumerated().map { i, v in makeRound(i, hops: [("9.9.9.9", v)]) }
+        let j = Stats.compute(rounds).sections[0].rows[0].stats.jitter
+        #expect(j != nil && abs(j! - 5.0 / 3.0) < 1e-9)
+    }
+
+    @Test func jitterChainBreaksAtResponderChange() {
+        // Two load-balanced routers at the same TTL: 5 ms and 50 ms. The difference
+        // between the routers is not jitter.
+        let rounds = (0..<6).map { i in
+            makeRound(i, hops: [(i < 3 ? "10.0.0.1" : "10.0.0.2", i < 3 ? 5 + Double(i) : 50), ("9.9.9.9", 60)])
+        }
+        let j = Stats.compute(rounds).sections[0].rows[0].stats.jitter
+        #expect(j == 0.5)   // pairs: |6-5|, |7-6|, |50-50|, |50-50| → 2 / 4
+    }
+
+    @Test func silentHopIsNoDataNotLoss() {
+        // Hop 2 never answers (a router that drops traceroute probes). Hop 3 loses some.
+        let rounds = (0..<10).map { i in
+            makeRound(i, hops: [("192.168.1.1", 1), (nil, nil), ("10.0.0.3", i == 4 ? nil : 6), ("9.9.9.9", 10)])
+        }
+        let rows = Stats.compute(rounds).sections[0].rows
+        #expect(rows[1].stats.sent == 10)
+        #expect(rows[1].stats.received == 0)
+        #expect(rows[1].isSilent)              // no data, not 100 % loss
+        #expect(!rows[0].isSilent)
+        #expect(!rows[2].isSilent)             // real loss among answers
+        #expect(rows[2].stats.lost == 1)
+
+        // A destination that does not answer is real loss (the target is down), not "no data".
+        let down = (0..<5).map { i in
+            makeRound(i, hops: [("192.168.1.1", 1), ("9.9.9.9", nil)], destinationAnswered: false)
+        }
+        let dest = Stats.compute(down).sections[0].rows.last!
+        #expect(dest.isDestination)
+        #expect(dest.stats.received == 0)
+        #expect(!dest.isSilent)
+
+        // A hop without probes is not silent: there is nothing to show.
+        let skipped = (0..<4).map { i in makeRound(i, hops: [("-", nil), ("9.9.9.9", 3)]) }
+        #expect(!Stats.compute(skipped).sections[0].rows[0].isSilent)
+    }
+
     @Test func routesAreNotMixed() {
         let a = (0..<5).map { makeRound($0, route: 1, hops: [("10.0.0.1", 1), ("9.9.9.9", 5)]) }
         let b = (5..<10).map { makeRound($0, route: 2, hops: [("10.0.0.2", 2), ("9.9.9.9", 6)]) }

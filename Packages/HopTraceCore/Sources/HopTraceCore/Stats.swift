@@ -144,6 +144,11 @@ public struct HopRow: Identifiable, Sendable {
     public var stats: HopStats
 
     public var primary: IPAddr? { responders.first?.ip }
+
+    /// An intermediate hop that got probes but never answered. Many routers do not send
+    /// Time Exceeded. This is "no data", not 100 % loss: the packets went through.
+    /// A destination without answers is real loss, so it is never silent.
+    public var isSilent: Bool { !isDestination && stats.sent > 0 && stats.received == 0 }
 }
 
 public struct Attribution: Sendable, Equatable {
