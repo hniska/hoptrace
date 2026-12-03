@@ -30,7 +30,7 @@ in all screenshots.*
 ## Overview
 
 HopTrace is a native macOS app that monitors the network path to one or more hosts.
-It works like PingPlotter: it sends a traceroute probe round to each target at a fixed
+It works like [mtr](https://en.wikipedia.org/wiki/MTR_%28software%29) and [PingPlotter](https://www.pingplotter.com/): it sends a [traceroute](https://en.wikipedia.org/wiki/Traceroute) probe round to each target at a fixed
 interval and shows latency and packet loss for **each hop** on the path.
 
 It saves all measurements in a SQLite database (default: 30 days), so you can go back in

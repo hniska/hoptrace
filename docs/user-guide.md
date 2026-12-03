@@ -77,7 +77,7 @@ Select "Summary" at the top of the sidebar to see all targets in one table.
 
 ## Status and MOS
 
-- Estimated MOS (E-model, G.711) for the destination.
+- Estimated [MOS](https://en.wikipedia.org/wiki/Mean_opinion_score) (E-model, G.711) for the destination.
 - Status for each target (OK / Warning / Down) in the sidebar and in the menu bar.
 
 ## Alerts
@@ -117,14 +117,14 @@ hosts) of the same target, on the same time axis.
 
 ## Export and copy
 
-- "Copy as Text" puts an mtr-style table on the clipboard (for example for your ISP).
+- "Copy as Text" puts an [mtr](https://en.wikipedia.org/wiki/MTR_%28software%29)-style table on the clipboard (for example for your ISP).
 - Export menu (toolbar button and File › Export):
   - "Export Hop Table as CSV…"
   - "Export Samples as CSV…" (one row for each hop in each round, for the shown time range,
     also from the database)
   - "Export Image…" (PNG of the hop table and the timelines, 2x)
   - "Copy Image" and "Copy as Text"
-- The file name is `target_yyyy-MM-dd_HHmm.csv`. CSV files follow RFC 4180. Times are UTC (ISO 8601).
+- The file name is `target_yyyy-MM-dd_HHmm.csv`. CSV files follow [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180). Times are UTC (ISO 8601).
 
 ## Data storage
 
