@@ -19,18 +19,22 @@ enum RemoteScripts {
     }
     """#
 
-    static func detect(bases: String) -> String {
+    /// `pingGroupRangeFile` is for the tests only.
+    static func detect(bases: String, pingGroupRangeFile: String = "/proc/sys/net/ipv4/ping_group_range") -> String {
         #"""
         umask 077
         os=$(uname -s)
         echo "os=$os"
         echo "osVersion=$(uname -r)"
         echo "cpu=$(uname -m)"
+        echo "user=$(id -un 2>/dev/null)"
         icmp=0
+        range=""
         if [ "$os" = Linux ]; then
-          if [ -r /proc/sys/net/ipv4/ping_group_range ]; then
+          if [ -r \#(pingGroupRangeFile) ]; then
             # Not "read": dash reads one byte at a time, and this file then gives only the first number.
-            set -- $(cat /proc/sys/net/ipv4/ping_group_range); lo=$1; hi=$2
+            set -- $(cat \#(pingGroupRangeFile)); lo=$1; hi=$2
+            range="$lo $hi"
             for g in $(id -G); do
               if [ "$g" -ge "$lo" ] && [ "$g" -le "$hi" ]; then icmp=1; fi
             done
@@ -39,6 +43,7 @@ enum RemoteScripts {
           icmp=1
         fi
         echo "icmp=$icmp"
+        echo "pingGroupRange=$range"
         cap=0
         if [ -r /proc/self/status ]; then
           c=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)

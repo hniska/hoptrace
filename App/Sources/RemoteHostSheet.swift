@@ -72,6 +72,13 @@ struct RemoteHostSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .help("Probe protocol of the targets on the remote host")
+                if let icmpProblem = info?.icmpProblem {
+                    // The check changed the protocol to UDP: tell the user why.
+                    Label(icmpProblem, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             }
             .formStyle(.columns)
             targetList
@@ -169,11 +176,6 @@ struct RemoteHostSheet: View {
                               systemImage: "info.circle")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if !info.icmpPermitted, !info.isWindows {
-                        Label("ICMP is not permitted for this user on the host. HopTrace uses UDP.",
-                              systemImage: "info.circle")
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let problem {
                         Label(problem, systemImage: "exclamationmark.triangle.fill")
@@ -223,7 +225,7 @@ struct RemoteHostSheet: View {
                 let result = try await SSHRunner().detect(host: h)
                 guard !Task.isCancelled, h == hostTrimmed else { return }
                 info = result
-                if !result.icmpPermitted { proto = .udp }
+                proto = result.probeProtocol(for: proto)
             } catch let e as SSHError {
                 guard !Task.isCancelled, h == hostTrimmed else { return }
                 error = e.message
@@ -238,7 +240,7 @@ struct RemoteHostSheet: View {
     private func start() {
         let configs = model.localTargets.filter { selected.contains($0.id) }.map(\.config)
         let until = duration.seconds.map { Date().addingTimeInterval($0) }
-        let chosen: ProbeProtocol = info?.icmpPermitted == false ? .udp : proto
+        let chosen = info?.probeProtocol(for: proto) ?? proto
         model.startSource(name: name.trimmingCharacters(in: .whitespaces).isEmpty ? hostTrimmed : name.trimmingCharacters(in: .whitespaces),
                           host: hostTrimmed, targets: configs, until: until, proto: chosen)
         dismiss()

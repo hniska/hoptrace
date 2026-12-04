@@ -23,8 +23,43 @@ public struct RemoteInfo: Sendable, Equatable {
     public var baseDir: String?
     /// Set for a Windows host. Windows hosts run the PowerShell agent (no upload).
     public var windows: WindowsInfo?
+    /// The SSH user on the host (`id -un`), if detect found it.
+    public var user: String?
+    /// `net.ipv4.ping_group_range` of a Linux host, for example "1 0", if detect found it.
+    public var pingGroupRange: String?
 
     public var isWindows: Bool { windows != nil }
+
+    /// The protocol that the targets on the host use when the user selects `requested`.
+    /// A host where ICMP is not permitted uses UDP.
+    public func probeProtocol(for requested: ProbeProtocol) -> ProbeProtocol {
+        requested == .icmp && icmpProblem != nil ? .udp : requested
+    }
+
+    /// Why the targets on the host cannot use ICMP, or nil when ICMP is permitted.
+    /// A Windows host has its own problem text (`WindowsInfo.problem`).
+    public var icmpProblem: String? {
+        guard !icmpPermitted, !isWindows else { return nil }
+        let who = user.map { $0.isEmpty ? "this user" : "the user “\($0)”" } ?? "this user"
+        let setting = "net.ipv4.ping_group_range"
+        let range = pingGroupRange.flatMap { $0.isEmpty ? nil : $0 }
+        let why = range.map { "No group of the user is in \(setting) (\($0))." }
+            ?? "The host does not permit ICMP sockets for the groups of the user (\(setting))."
+        return "ICMP is not permitted for \(who) on this host. HopTrace uses UDP. \(why) "
+            + "To use ICMP, add a group of the user to \(setting) on the host."
+    }
+
+    /// Makes the result of the detect script (`key=value` lines). Nil when `os` or `cpu` is missing.
+    static func fromDetect(_ kv: [String: String]) -> RemoteInfo? {
+        guard let os = kv["os"], let cpu = kv["cpu"] else { return nil }
+        let tools = (kv["tools"] ?? "").split(separator: " ").map(String.init)
+        func nonEmpty(_ k: String) -> String? { (kv[k]?.isEmpty ?? true) ? nil : kv[k] }
+        return RemoteInfo(os: os, osVersion: kv["osVersion"] ?? "", cpu: cpu,
+                          icmpPermitted: kv["icmp"] == "1", capNetRaw: kv["capNetRaw"] == "1",
+                          tools: tools, hashTool: tools.first { $0 == "sha256sum" } ?? tools.first { $0 == "shasum" },
+                          baseDir: nonEmpty("baseDir"), user: nonEmpty("user"),
+                          pingGroupRange: nonEmpty("pingGroupRange"))
+    }
 }
 
 /// What detect found on a Windows host.
@@ -221,15 +256,10 @@ public struct SSHRunner: Sendable {
             if let w = try await detectWindows(host: host) { return w }
             throw e
         }
-        let kv = Self.keyValues(r.stdout)
-        guard let os = kv["os"], let cpu = kv["cpu"] else {
+        guard let info = RemoteInfo.fromDetect(Self.keyValues(r.stdout)) else {
             throw SSHError(kind: .scriptFailed, message: "Detect failed on \(host): \(r.stderr.prefix(200))")
         }
-        let tools = (kv["tools"] ?? "").split(separator: " ").map(String.init)
-        return RemoteInfo(os: os, osVersion: kv["osVersion"] ?? "", cpu: cpu,
-                          icmpPermitted: kv["icmp"] == "1", capNetRaw: kv["capNetRaw"] == "1",
-                          tools: tools, hashTool: tools.first { $0 == "sha256sum" } ?? tools.first { $0 == "shasum" },
-                          baseDir: (kv["baseDir"]?.isEmpty ?? true) ? nil : kv["baseDir"])
+        return info
     }
 
     /// Make `<base>/hoptrace-XXXXXX` on the host. Returns its path.

@@ -96,7 +96,10 @@ Run the targets from a Linux or Windows host over SSH.
 
 1. Click the server-rack button in the toolbar (or File › Trace from Remote Host…).
 2. Type `user@host` or an SSH alias, and click "Check Host". HopTrace shows the OS and CPU
-   of the host, and if ICMP is permitted. If ICMP is not permitted, HopTrace selects UDP.
+   of the host, and if ICMP is permitted. If ICMP is not permitted, HopTrace selects UDP and
+   shows a warning below "Protocol". The warning gives the reason: on Linux, no group of the SSH
+   user is in the kernel setting `net.ipv4.ping_group_range`. To use ICMP, add a group of the
+   user to this setting on the host, then click "Check Host" again.
 3. Select the duration, the protocol and the targets, and click "Start".
 
 The host shows as a group in the sidebar. HopTrace uploads a small agent program to the host
