@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import Testing
 @testable import HopTraceCore
@@ -73,3 +74,4 @@ import Testing
         #expect(RemoteCopy.sourcesWithoutCopy(of: remote, sources: [hostA, hostB], targets: [remote]).isEmpty)
     }
 }
+#endif

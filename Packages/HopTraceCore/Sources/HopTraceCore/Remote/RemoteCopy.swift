@@ -24,12 +24,14 @@ public enum RemoteCopy {
         return fallback
     }
 
+    #if os(macOS)
     /// The active sources where the local target does not run: they have no copy, or the copy
-    /// is paused. A remote target has no copies.
+    /// is paused. A remote target has no copies. (`TraceSource` is macOS only.)
     public static func sourcesWithoutCopy(of local: TargetConfig, sources: [TraceSource],
                                           targets: [TargetConfig]) -> [TraceSource] {
         guard local.sourceID == nil else { return [] }
         let running = Set(targets.filter { $0.group == local.group && !$0.paused }.compactMap(\.sourceID))
         return sources.filter { $0.active && !running.contains($0.id) }
     }
+    #endif
 }
