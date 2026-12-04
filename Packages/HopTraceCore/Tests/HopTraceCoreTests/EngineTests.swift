@@ -131,6 +131,45 @@ import Testing
         #expect(row.stats.notProbed >= 1)
     }
 
+    /// A UDP probe to the destination gets an ICMP Port Unreachable, which uses the same
+    /// ICMP rate limit of that router as Time Exceeded. When the destination is also the
+    /// first hop of other targets (the gateway), its probes must use the shared budget, or
+    /// the gateway drops the replies and the destination shows false loss.
+    @Test func udpDestinationProbesUseTheSharedBudget() async {
+        var settings = EngineSettings()
+        settings.pacingMs = 0
+        settings.routeConfirmRounds = 2
+        let budget = ResponderBudget(rate: 0.0001, burst: 2)
+        let gatewayNet = SimulatedNetwork(path: ["192.168.1.1"])
+        let gateway = TraceSession(config: TargetConfig(host: "192.168.1.1", proto: .udp), prober: gatewayNet,
+                                   budget: budget, settings: settings, address: ip("192.168.1.1")) { _ in }
+        let farNet = SimulatedNetwork(path: ["192.168.1.1", "80.0.0.1", "9.9.9.9"])
+        let far = TraceSession(config: TargetConfig(host: "9.9.9.9", proto: .icmp), prober: farNet,
+                               budget: budget, settings: settings, address: ip("9.9.9.9")) { _ in }
+        _ = await far.runRound(index: 0, at: Date())      // discovery: no budget
+        _ = await gateway.runRound(index: 0, at: Date())  // discovery: no budget
+        // Two destination probes to the gateway use both tokens of the gateway.
+        #expect(await gateway.runRound(index: 1, at: Date())?.destination.status == .answered)
+        #expect(await gateway.runRound(index: 2, at: Date())?.destination.status == .answered)
+        let r = await far.runRound(index: 1, at: Date())
+        #expect(r?.hops[0].status == .notProbed)
+        #expect(r?.destination.status == .answered)
+        // The destination probe is always sent, also when the budget is used up.
+        #expect(await gateway.runRound(index: 3, at: Date())?.destination.status == .answered)
+    }
+
+    @Test func icmpDestinationProbesDoNotUseTheBudget() async {
+        var settings = EngineSettings()
+        settings.pacingMs = 0
+        settings.routeConfirmRounds = 2
+        let budget = ResponderBudget(rate: 0.0001, burst: 1)
+        let gateway = TraceSession(config: TargetConfig(host: "192.168.1.1", proto: .icmp),
+                                   prober: SimulatedNetwork(path: ["192.168.1.1"]),
+                                   budget: budget, settings: settings, address: ip("192.168.1.1")) { _ in }
+        for i in 0..<3 { _ = await gateway.runRound(index: i, at: Date()) }
+        #expect(budget.take(ip("192.168.1.1")))   // Echo Reply is not an ICMP error
+    }
+
     @Test func sendErrorsAreReportedOnceAndCleared() async {
         let net = SimulatedNetwork(path: ["192.168.1.1"])
         net.sendFailure = "No route to host"
@@ -195,5 +234,16 @@ import Testing
         #expect(!b.take(r, now: 0.5))
         #expect(b.take(r, now: 1.6))
         #expect(ResponderBudget(rate: 0).take(r))
+    }
+
+    @Test func budgetChargeAlwaysSucceedsAndCanGoIntoDebt() {
+        let b = ResponderBudget(rate: 1, burst: 2)
+        let r = ip("10.0.0.1")
+        for _ in 0..<4 { b.charge(r, now: 0) }   // 2 tokens, then 2 in debt
+        #expect(!b.take(r, now: 2.5))           // debt paid back, 0.5 token
+        #expect(b.take(r, now: 3.0))
+        // The debt has a limit (one burst), so one spike does not block a router for long.
+        for _ in 0..<100 { b.charge(r, now: 10) }
+        #expect(b.take(r, now: 14.0))
     }
 }

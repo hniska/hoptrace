@@ -39,6 +39,13 @@ burst 6). When the budget is used up, the probe is not sent. The hop shows fewer
 probes, but no loss. The destination probe is always sent. You can change or turn off the
 budget in Settings.
 
+A UDP probe to the destination also causes an ICMP error (Port Unreachable). Thus a UDP
+destination probe also uses a token of the destination, also when the budget is used up.
+Example: a UDP target for the gateway, every 1 s, uses all of the budget of the gateway.
+The other targets do not probe the gateway as their hop 1 ("not probed"), and the
+gateway target shows no false loss. An ICMP Echo Reply is not an ICMP error, so ICMP
+destination probes do not use the budget.
+
 ### Data storage
 
 - The app writes each round to `~/Library/Application Support/HopTrace/history.sqlite`

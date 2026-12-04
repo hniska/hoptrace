@@ -186,6 +186,11 @@ func (s *Session) runRound(idx uint32, start time.Time, dest netip.Addr) {
 				}
 			}
 		}
+		// A UDP probe to the destination causes an ICMP Port Unreachable, which uses the
+		// ICMP rate limit of the destination. An ICMP Echo Reply does not.
+		if s.cfg.Proto == "udp" && knownDest > 0 && ttl == knownDest {
+			s.budget.charge(dest, monoSeconds())
+		}
 		return s.prober.Probe(s.ctx, ProbeRequest{
 			Dest: dest, TTL: ttl, Round: int(idx), Flow: s.cfg.ID, Proto: s.cfg.Proto,
 			UDPPort: s.cfg.UDPPort, Timeout: timeout, PayloadLength: s.cfg.PayloadLength,

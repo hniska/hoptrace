@@ -54,3 +54,22 @@ func (b *Budget) take(responder netip.Addr, now float64) bool {
 	}
 	return false
 }
+
+// charge uses one token for the responder also when the budget is used up. A UDP
+// probe to the destination causes an ICMP Port Unreachable: it is always sent, but the
+// probes of other targets through that router must back off. The debt has a limit of
+// one burst.
+func (b *Budget) charge(responder netip.Addr, now float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.rate <= 0 {
+		return
+	}
+	bk := b.buckets[responder]
+	if bk == nil {
+		bk = &bucket{tokens: b.burst, last: now}
+		b.buckets[responder] = bk
+	}
+	bk.tokens = max(-b.burst, min(b.burst, bk.tokens+(now-bk.last)*b.rate)-1)
+	bk.last = now
+}

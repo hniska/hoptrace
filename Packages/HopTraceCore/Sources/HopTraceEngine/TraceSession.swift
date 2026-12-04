@@ -144,6 +144,7 @@ public actor TraceSession {
         let pacing = settings.pacingMs
         let timeout = Duration.milliseconds(Int(settings.timeout * 1000))
         let flow = config.flow
+        let proto = config.proto
         let payload = config.payloadLength
         let knownDest = builder.knownDestinationTTL
         let expected = (1...limit).map { builder.expectedResponder(atTTL: $0) }
@@ -156,11 +157,15 @@ public actor TraceSession {
                 let delay = limit > 1 ? pacing * Double(ttl - 1) / Double(limit - 1) : 0
                 let isIntermediate = knownDest.map { ttl < $0 } ?? false
                 let budgetFor: IPAddr? = isIntermediate ? expected[ttl - 1].flatMap { $0 == dest ? nil : $0 } : nil
+                // A UDP probe to the destination causes an ICMP Port Unreachable, which uses
+                // the ICMP rate limit of the destination. An ICMP Echo Reply does not.
+                let chargeDestination = proto == .udp && knownDest == ttl
                 let req = ProbeRequest(destination: dest, ttl: ttl, round: index, sequence: seqBase &+ UInt16(ttl - 1),
                                        flow: flow, timeout: timeout, payloadLength: payload)
                 group.addTask {
                     if delay > 0 { try? await Task.sleep(for: .milliseconds(Int(delay))) }
                     if let r = budgetFor, !budget.take(r) { return (ttl, .notProbed) }
+                    if chargeDestination { budget.charge(dest) }
                     return (ttl, await prober.probe(req))
                 }
             }
