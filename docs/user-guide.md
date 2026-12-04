@@ -102,6 +102,17 @@ Run the targets from a Linux or Windows host over SSH.
 The host shows as a group in the sidebar. HopTrace uploads a small agent program to the host
 for each run and removes it after the run.
 
+To run a new target on the remote hosts too:
+
+- When you add a target, the "New Target" sheet shows the remote hosts that run now. All of them
+  are selected. Clear a host if it must not run the target.
+- For a target that you added before, right-click it in the sidebar and select
+  "Run on Remote Host" › the host.
+
+The run on the host does not stop: the agent starts the new target at once. The new target on the
+host uses the protocol of the other targets on that host (for example UDP, if ICMP is not
+permitted).
+
 Requirements:
 
 - The SSH login must work with a key and without a password prompt.

@@ -277,8 +277,10 @@ final class AppModel {
 
     // MARK: Target management
 
-    func add(_ config: TargetConfig) {
+    /// Adds a target of this Mac. `remoteSources` are active sources that also run a copy.
+    func add(_ config: TargetConfig, remoteSources: [UUID] = []) {
         attach(config)
+        for id in remoteSources { runCopy(of: config, on: id) }
         selection = config.id
         saveTargets()
     }
@@ -465,25 +467,47 @@ final class AppModel {
         drivers[sourceID]?.until = until
         var first: UUID?
         for local in locals {
-            let group = local.group
-            if let old = targets.first(where: { $0.config.sourceID == sourceID && $0.config.group == group }) {
-                var c = old.config
-                let changed = c.paused || c.proto != proto
-                c.paused = false
-                c.proto = proto
-                if changed { update(c) } else { start(c.id) }   // `update` starts the target
-                first = first ?? c.id
-            } else {
-                var c = TargetConfig(host: local.host, label: local.label, interval: local.interval, proto: proto,
-                                     udpPort: local.udpPort, family: local.family, payloadLength: local.payloadLength,
-                                     sourceID: sourceID, groupID: group)
-                c.alertsMuted = local.alertsMuted
-                attach(c)   // starts the target
-                first = first ?? c.id
-            }
+            let id = runCopy(of: local, on: sourceID, proto: proto)
+            first = first ?? id
         }
         saveTargets()
         if let first { selection = first }
+    }
+
+    /// The active sources that can also run the local target (see `RemoteCopy.sourcesWithoutCopy`).
+    func sourcesWithoutCopy(of config: TargetConfig) -> [TraceSource] {
+        RemoteCopy.sourcesWithoutCopy(of: config, sources: sources, targets: targets.map(\.config))
+    }
+
+    /// Starts a copy of the local target on an active source. The copy uses the protocol of
+    /// the other targets of the source.
+    func runCopy(of localID: UUID, on sourceID: UUID) {
+        guard let local = targets.first(where: { $0.id == localID })?.config else { return }
+        runCopy(of: local, on: sourceID)
+        saveTargets()
+    }
+
+    private func runCopy(of local: TargetConfig, on sourceID: UUID) {
+        guard local.sourceID == nil, isActive(source: sourceID), hosts[sourceID] != nil else { return }
+        let proto = RemoteCopy.proto(on: sourceID, targets: targets.map(\.config), fallback: local.proto)
+        runCopy(of: local, on: sourceID, proto: proto)
+    }
+
+    /// Starts a copy of the local target on the source. A copy that exists for the source and
+    /// the group is used again. Returns the ID of the copy. The caller saves the targets.
+    @discardableResult
+    private func runCopy(of local: TargetConfig, on sourceID: UUID, proto: ProbeProtocol) -> UUID {
+        if let old = targets.first(where: { $0.config.sourceID == sourceID && $0.config.group == local.group }) {
+            var c = old.config
+            let changed = c.paused || c.proto != proto
+            c.paused = false
+            c.proto = proto
+            if changed { update(c) } else { start(c.id) }   // `update` starts the target
+            return c.id
+        }
+        let c = RemoteCopy.config(of: local, source: sourceID, proto: proto)
+        attach(c)   // starts the target
+        return c.id
     }
 
     /// Stops the targets of the source. The source stays in the list.

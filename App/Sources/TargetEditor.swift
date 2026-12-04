@@ -4,8 +4,22 @@ import SwiftUI
 struct TargetEditor: View {
     @State var config: TargetConfig
     let isNew: Bool
-    let onSave: (TargetConfig) -> Void
+    /// Active remote hosts that can also run a new target.
+    let remoteSources: [TraceSource]
+    /// The target, and the remote hosts that also run it.
+    let onSave: (TargetConfig, [UUID]) -> Void
+    /// Remote hosts that also run the new target. All are on at the start.
+    @State private var runOn: Set<UUID>
     @Environment(\.dismiss) private var dismiss
+
+    init(config: TargetConfig, isNew: Bool, remoteSources: [TraceSource] = [],
+         onSave: @escaping (TargetConfig, [UUID]) -> Void) {
+        _config = State(initialValue: config)
+        self.isNew = isNew
+        self.remoteSources = isNew ? remoteSources : []
+        self.onSave = onSave
+        _runOn = State(initialValue: Set(self.remoteSources.map(\.id)))
+    }
 
     private var hostValid: Bool { !config.host.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -47,6 +61,22 @@ struct TargetEditor: View {
                 Section("Alerts") {
                     Toggle("Send alerts for this target", isOn: Binding(get: { !config.alertsMuted }, set: { config.alertsMuted = !$0 }))
                 }
+                if !remoteSources.isEmpty {
+                    Section {
+                        ForEach(remoteSources) { s in
+                            Toggle(isOn: Binding(get: { runOn.contains(s.id) },
+                                                 set: { if $0 { runOn.insert(s.id) } else { runOn.remove(s.id) } })) {
+                                Text(s.name)
+                                if s.name != s.host { Text(s.host) }
+                            }
+                        }
+                    } header: {
+                        Text("Also Run on Remote Hosts")
+                    } footer: {
+                        Text("A remote host uses the protocol of its other targets.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             .formStyle(.grouped)
             HStack {
@@ -56,7 +86,7 @@ struct TargetEditor: View {
                 Button(isNew ? "Add" : "Save") {
                     config.host = config.host.trimmingCharacters(in: .whitespaces)
                     config.interval = min(60, max(0.2, config.interval))
-                    onSave(config)
+                    onSave(config, remoteSources.map(\.id).filter { runOn.contains($0) })
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)

@@ -44,8 +44,9 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $model.showAddSheet) {
-            TargetEditor(config: model.settings.newTarget(), isNew: true) { c in
-                model.add(c)
+            TargetEditor(config: model.settings.newTarget(), isNew: true,
+                         remoteSources: model.sources.filter(\.active)) { c, remote in
+                model.add(c, remoteSources: remote)
             }
         }
         .sheet(isPresented: $model.showRemoteSheet) {
@@ -55,7 +56,7 @@ struct ContentView: View {
             AgentLogView(source: s)
         }
         .sheet(item: $model.editing) { c in
-            TargetEditor(config: c, isNew: false) { model.update($0) }
+            TargetEditor(config: c, isNew: false) { c, _ in model.update(c) }
         }
     }
 }
@@ -112,6 +113,17 @@ struct TargetMenuItems: View {
             Text("UDP").tag(ProbeProtocol.udp)
         }
         Button("Clear Data") { model.clearData(target.id) }
+        if target.config.sourceID == nil && !model.sources.isEmpty {
+            let free = model.sourcesWithoutCopy(of: target.config)
+            Menu("Run on Remote Host") {
+                ForEach(free) { s in
+                    Button(s.name) { model.runCopy(of: target.id, on: s.id) }
+                }
+                if free.isEmpty {
+                    Text("Runs on all active hosts")
+                }
+            }
+        }
         Divider()
         Button("Remove", role: .destructive) { model.remove(target.id) }
     }
