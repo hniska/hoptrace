@@ -15,6 +15,11 @@ settings:
 packages:
   HopTraceCore:
     path: Packages/HopTraceCore
+  # Sparkle updates. A build has the update feature only when its builder sets the
+  # update settings (scripts/build-app.sh). Exact version: the build uses its scripts.
+  mac-app-updates:
+    url: https://github.com/hniska/mac-app-updates
+    exactVersion: 0.1.2
 targets:
   HopTrace:
     type: application
@@ -25,6 +30,8 @@ targets:
     dependencies:
       - package: HopTraceCore
         product: HopTraceCore
+      - package: mac-app-updates
+        product: AppUpdates
     postCompileScripts:
       - name: Copy remote agents
         basedOnDependencyAnalysis: false
@@ -42,7 +49,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: HopTrace
+        CFBundleDisplayName: $(PRODUCT_NAME)
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
         LSApplicationCategoryType: public.app-category.utilities
@@ -51,7 +58,12 @@ targets:
         NSLocalNetworkUsageDescription: HopTrace sends ping and traceroute probes to devices on your local network, for example your router, to measure latency and packet loss.
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: se.niska.hoptrace
+        # Test builds change these two on the xcodebuild command line (scripts/build-app.sh).
+        # Custom settings, so that the override does not change the package targets.
+        HOPTRACE_BUNDLE_ID: se.niska.hoptrace
+        HOPTRACE_APP_NAME: HopTrace
+        PRODUCT_BUNDLE_IDENTIFIER: $(HOPTRACE_BUNDLE_ID)
+        PRODUCT_NAME: $(HOPTRACE_APP_NAME)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
         COMBINE_HIDPI_IMAGES: YES

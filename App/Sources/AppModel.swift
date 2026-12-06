@@ -134,17 +134,21 @@ final class AppModel {
     @ObservationIgnored private(set) var store: HistoryStore?
     @ObservationIgnored private var pruneTask: Task<Void, Never>?
 
+    /// Application Support/HopTrace. A test copy (another bundle ID) gets its own folder.
+    static var dataFolderURL: URL {
+        URL.applicationSupportDirectory.appendingPathComponent(
+            AppDataFolder.name(bundleID: Bundle.main.bundleIdentifier), isDirectory: true)
+    }
+
     static var databaseURL: URL {
-        URL.applicationSupportDirectory.appendingPathComponent("HopTrace", isDirectory: true)
-            .appendingPathComponent("history.sqlite")
+        dataFolderURL.appendingPathComponent("history.sqlite")
     }
     @ObservationIgnored let budget: ResponderBudget
 
     // MARK: Timeline comments
     /// Comments live in their own JSON file, so they stay when the database is off.
     @ObservationIgnored let commentStore = CommentStore(
-        url: URL.applicationSupportDirectory.appendingPathComponent("HopTrace", isDirectory: true)
-            .appendingPathComponent("comments.json"))
+        url: AppModel.dataFolderURL.appendingPathComponent("comments.json"))
     /// Changes at every comment change, so views that read comments update.
     private(set) var commentRevision = 0
 

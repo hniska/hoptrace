@@ -102,6 +102,9 @@ struct SettingsView: View {
                 }
             }
             AlertSettingsSection()
+            if let updater = Updates.shared {
+                UpdateSettingsSection(updater: updater)
+            }
             Section {
                 Button("Restore Defaults") { model.settings = AppSettings() }
             }

@@ -70,6 +70,12 @@ Click **Allow**. If you clicked "Don't Allow", see
 
 For tests and the Xcode project, see [Build and test](docs/architecture.md#build-and-test).
 
+## Updates
+
+A build of HopTrace has no update function, unless its builder sets the update settings. The
+source code has no default update host. To publish updates of your own builds with Sparkle, see
+[Updates](docs/architecture.md#updates).
+
 ## Screenshots
 
 ![Single view: hop table and timelines of one target](docs/screenshots/single.png)
@@ -91,7 +97,7 @@ permitted. Here ICMP is not permitted, so HopTrace selects UDP.*
 | Document | Content |
 |---|---|
 | [User guide](docs/user-guide.md) | All functions, settings, remote hosts, alerts, export, permissions |
-| [Architecture and development](docs/architecture.md) | Probe engine, statistics, data storage, project structure, build and test, command-line tool |
+| [Architecture and development](docs/architecture.md) | Probe engine, statistics, data storage, project structure, build and test, updates, command-line tool |
 
 ## Limits
 

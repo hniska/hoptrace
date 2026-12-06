@@ -3,7 +3,14 @@ import SwiftUI
 
 @main
 struct HopTraceApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
+
+    init() {
+        // Start the updater now, so the menu knows if the start failed before it is built.
+        // Does nothing in a build with no update feature. A second call does nothing.
+        Updates.start()
+    }
 
     var body: some Scene {
         Window("HopTrace", id: "main") {
@@ -21,6 +28,7 @@ struct HopTraceApp: App {
                 Button("Trace from Remote Host…") { model.showRemoteSheet = true }
             }
             ExportCommands()
+            CheckForUpdatesCommand()
         }
 
         Window("Alerts", id: "alerts") {

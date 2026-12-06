@@ -6,3 +6,6 @@ DerivedData/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 HopTrace.xcodeproj/
 .swiftpm/
+
+# Update settings of this builder (scripts/build-app.sh). Never commit them.
+update.local.env

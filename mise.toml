@@ -11,9 +11,20 @@ description = "Run the core unit tests (set HOPTRACE_NETWORK_TESTS=1 for interne
 run = "swift test --package-path Packages/HopTraceCore"
 
 [tasks.build]
-description = "Build HopTrace.app (Release) into build/"
-depends = ["gen"]
-run = "xcodebuild -project HopTrace.xcodeproj -scheme HopTrace -configuration Release -derivedDataPath build/dd -quiet build && rm -rf build/HopTrace.app && cp -R build/dd/Build/Products/Release/HopTrace.app build/"
+description = "Build, sign and zip HopTrace.app (Release) into build/ (see scripts/build-app.sh --help)"
+run = "scripts/build-app.sh"
+
+[tasks.make-update]
+description = "Build the app and make the update zip and the signed appcast.xml. Uploads nothing"
+run = "scripts/make-update.sh"
+
+[tasks.publish-update]
+description = "Upload the update zip and appcast.xml with UPDATE_UPLOAD_COMMAND"
+run = "scripts/publish-update.sh"
+
+[tasks.test-update-build]
+description = "Test the update build offline: two builds, ad-hoc signing, a throw-away key"
+run = "scripts/test-update-build.sh"
 
 [tasks.run]
 description = "Build and open the app"
