@@ -72,9 +72,16 @@ For tests and the Xcode project, see [Build and test](docs/architecture.md#build
 
 ## Updates
 
-A build of HopTrace has no update function, unless its builder sets the update settings. The
-source code has no default update host. To publish updates of your own builds with Sparkle, see
-[Updates](docs/architecture.md#updates).
+HopTrace can update itself with [Sparkle](https://sparkle-project.org), but only when the
+person who builds the app sets the update settings.
+
+- The source code has no update host and no key. A build from this repository with no settings
+  has no update function: no "Check for Updates…" menu item, and no update request.
+- The author makes signed and notarized releases for the author's own Macs only. These releases
+  and their update feed are not public. There are no prebuilt releases for other persons.
+- To get a new version of your own build, pull the source code and run `mise run install` again.
+- To give your own builds an update function, make your own Sparkle key and your own feed. Your
+  builds then get your updates only. See [Updates](docs/architecture.md#updates).
 
 ## Screenshots
 
